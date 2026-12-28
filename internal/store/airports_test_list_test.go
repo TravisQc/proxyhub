@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -221,7 +222,10 @@ func TestListAirportsWithTestRuns_NoNPlusOne(t *testing.T) {
 
 	// Create multiple airports with test runs
 	for i := 0; i < 10; i++ {
-		a, _ := st.CreateAirport("Airport", "https://example.com")
+		a, err := st.CreateAirport(fmt.Sprintf("Airport %d", i), "https://example.com")
+		if err != nil {
+			t.Fatalf("CreateAirport: %v", err)
+		}
 		score := 80.0
 		run := &AirportTestRun{
 			AirportID:      a.ID,

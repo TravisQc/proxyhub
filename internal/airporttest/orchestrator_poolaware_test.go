@@ -235,6 +235,9 @@ func TestRunTestWithPool_UpsertPassesAirportOwner(t *testing.T) {
 	if mockPoolOps.UpsertUserID != 7 {
 		t.Errorf("upsert userID = %d, want airport owner 7", mockPoolOps.UpsertUserID)
 	}
+	if len(writer.Updates) != 1 || writer.Updates[0].UserID != 7 {
+		t.Errorf("writeback = %+v, want airport owner 7", writer.Updates)
+	}
 }
 
 // TestRunTestWithPool_PoolEmpty_URLUnreachable tests Branch B: pool empty, URL unreachable.
@@ -302,10 +305,10 @@ type MockPoolOperations struct {
 	UpsertUserID int64
 }
 
-func (m *MockPoolOperations) LoadPoolBySource(source string) ([]*subscription.Node, error) {
+func (m *MockPoolOperations) LoadPoolBySource(userID int64, source string) ([]*subscription.Node, error) {
 	var result []*subscription.Node
 	for _, n := range m.ExistingPool {
-		if n.Source == source {
+		if n.UserID == userID && n.Source == source && !n.Stale {
 			result = append(result, n)
 		}
 	}

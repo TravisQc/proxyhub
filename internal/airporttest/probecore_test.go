@@ -16,6 +16,7 @@ type recordingPoolWriter struct {
 }
 
 type writebackCall struct {
+	userID     int64
 	nodeKey    string
 	mode       string
 	available  bool
@@ -24,8 +25,9 @@ type writebackCall struct {
 	failDetail string
 }
 
-func (w *recordingPoolWriter) UpdateNodeTestResult(nodeKey, mode string, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool {
+func (w *recordingPoolWriter) UpdateNodeTestResultForUser(userID int64, nodeKey, mode string, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool {
 	w.updates = append(w.updates, writebackCall{
+		userID:     userID,
 		nodeKey:    nodeKey,
 		mode:       mode,
 		available:  available,
@@ -179,6 +181,21 @@ func TestProbe_FailureClassificationWrittenBack(t *testing.T) {
 	}
 	if outcomes[0].Error != checkErr {
 		t.Errorf("outcome error got %v, want %v", outcomes[0].Error, checkErr)
+	}
+}
+
+func TestProbe_RealRequestFailureKeepsStageAndReason(t *testing.T) {
+	nodes := makeNodes("HK", 1)
+	nodes[0].UserID = 7
+	checker := &FakeHealthChecker{Results: []*HealthCheckResult{{
+		Node: nodes[0], RealChecked: true, Error: errors.New("real request failed"), FailReason: "protocol",
+	}}}
+	writer := &recordingPoolWriter{}
+	if _, err := NewProbeCore(checker, writer).Probe(context.Background(), nodes, true, ProbeHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(writer.updates) != 1 || writer.updates[0].userID != 7 || writer.updates[0].mode != "real" || writer.updates[0].failReason != "protocol" {
+		t.Fatalf("wrong writeback: %+v", writer.updates)
 	}
 }
 

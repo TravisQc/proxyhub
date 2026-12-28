@@ -32,7 +32,7 @@ func TestJobKind_ManualAirportSkipsFetch(t *testing.T) {
 	poolOps := &MockPoolOperations{ExistingPool: poolNodes}
 	orch := NewOrchestratorWithPoolOps(st, &FakeHealthChecker{}, &FakePoolWriter{}, poolOps)
 	fetcher := &countingFetch{diag: &DiagnosticResult{HTTPStatus: 200}, nodes: poolNodes}
-	kind := NewJobKind(orch, st, fetcher.fetch, func(string) int64 { return 0 })
+	kind := NewJobKind(orch, st, fetcher.fetch, func(int64, string) int64 { return 0 })
 
 	err := kind.Run(context.Background(),
 		jobParams(t, JobParams{AirportID: 9, AirportName: "TestAirport"}),
@@ -62,7 +62,7 @@ func TestJobKind_ManualAirportEmptyPoolFails(t *testing.T) {
 
 	orch := NewOrchestratorWithPoolOps(st, &FakeHealthChecker{}, &FakePoolWriter{}, &MockPoolOperations{})
 	fetcher := &countingFetch{}
-	kind := NewJobKind(orch, st, fetcher.fetch, func(string) int64 { return 0 })
+	kind := NewJobKind(orch, st, fetcher.fetch, func(int64, string) int64 { return 0 })
 
 	err := kind.Run(context.Background(),
 		jobParams(t, JobParams{AirportID: 9, AirportName: "TestAirport"}),

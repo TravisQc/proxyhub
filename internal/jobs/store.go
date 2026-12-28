@@ -3,6 +3,7 @@ package jobs
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -112,18 +113,23 @@ func (s *Store) LoadRunning() ([]Record, error) {
 	return records, rows.Err()
 }
 
-// FindRunningOwner 返回 kind+key 的 running 任务属主 user_id(超管取消任务时定位分片用);
-// 无 running 任务返回 (0, nil)。同 kind+key 理论上单实例,多行时取最新。
+// ErrAmbiguousOwner 表示同一 kind+key 正在多个属主分片运行,无法唯一定位取消目标。
+var ErrAmbiguousOwner = errors.New("jobs: ambiguous running job owner")
+
+// FindRunningOwner 返回 kind+key 的唯一 running 属主,多属主返回 ErrAmbiguousOwner。
+// 无记录返回 (0, nil),兼容未持久化的全局任务。
 func (s *Store) FindRunningOwner(kind, key string) (int64, error) {
 	var userID int64
+	var owners int
 	err := s.db.QueryRow(
-		`SELECT user_id FROM jobs WHERE kind = ? AND key = ? AND status = ? ORDER BY id DESC LIMIT 1`,
-		kind, key, string(StatusRunning)).Scan(&userID)
-	if err == sql.ErrNoRows {
-		return 0, nil
-	}
+		`SELECT COALESCE(MIN(user_id), 0), COUNT(DISTINCT user_id) FROM jobs
+		 WHERE kind = ? AND key = ? AND status = ?`,
+		kind, key, string(StatusRunning)).Scan(&userID, &owners)
 	if err != nil {
 		return 0, fmt.Errorf("find running job owner: %w", err)
+	}
+	if owners > 1 {
+		return 0, ErrAmbiguousOwner
 	}
 	return userID, nil
 }

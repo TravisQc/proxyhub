@@ -2,10 +2,43 @@ package subscription
 
 import "time"
 
+// MergeDetectionState 把同一节点的两次判定合并到 incoming。可用性、延迟、来源、
+// 检测时间和失败信息必须出自同一次判定；LastCheck 单独记录最近一轮聚合检查。
+func MergeDetectionState(old, incoming *Node) {
+	if !preferOldDetection(old, incoming) {
+		return
+	}
+	incoming.Available = old.Available
+	incoming.Latency = old.Latency
+	incoming.DetectionKind = old.DetectionKind
+	incoming.DetectionLastCheck = old.DetectionLastCheck
+	incoming.DetectionFailReason = old.DetectionFailReason
+	incoming.DetectionFailDetail = old.DetectionFailDetail
+	if incoming.LastCheck.IsZero() {
+		incoming.LastCheck = old.LastCheck
+	}
+}
+
+func preferOldDetection(old, incoming *Node) bool {
+	if incoming.Unchecked() {
+		// 单机场刷新不做检测，沿用旧判定（兼容只有时间戳、无类型的早期快照）。
+		return !old.Unchecked() || !old.DetectionLastCheck.IsZero()
+	}
+	// quick 也写 DetectionLastCheck，不能仅凭时间戳把旧快检当作真实检测。
+	if old.DetectionKind != DetectionKindReal || old.DetectionLastCheck.IsZero() {
+		return false
+	}
+	if incoming.DetectionKind == DetectionKindReal {
+		return old.DetectionLastCheck.After(incoming.DetectionLastCheck)
+	}
+	// 纯 TCP 只能在旧真实判定超过 24 小时后取代它，避免旧成功长期掩盖断连。
+	return incoming.DetectionKind == DetectionKindHealth && incoming.LastCheck.Sub(old.DetectionLastCheck) <= 24*time.Hour
+}
+
 // MergePool 合并旧池与新 fetch 的节点池，实现 carry-forward 逻辑（修复刷新抹掉检测状态的 bug）。
 //
 // 对新池中的每个节点：
-//   - 若旧池存在同 NodeKey，carry forward 检测状态（DetectionLastCheck/Available/Latency/带宽结果）
+//   - 若旧池存在同 NodeKey，按 MergeDetectionState 选择检测状态，保留旧带宽结果
 //   - 连接参数（server/port/协议/密码等）用新值（机场可能更新）
 //   - LastSeen 更新为当前时间，Stale 清零
 //
@@ -33,19 +66,7 @@ func MergePool(oldPool, newPool []*Node) []*Node {
 		newKeys[key] = true
 
 		if oldNode, exists := oldByKey[key]; exists {
-			// 同 NodeKey 存在：carry forward 检测状态，连接参数用新值
-			newNode.DetectionLastCheck = oldNode.DetectionLastCheck
-			// 判定来源与 DetectionLastCheck 同生命周期,一并 carry forward(ticket 0016)
-			newNode.DetectionKind = oldNode.DetectionKind
-			// 失败原因与判定来源同生命周期,一并 carry forward(ticket 0017)
-			newNode.DetectionFailReason = oldNode.DetectionFailReason
-			newNode.DetectionFailDetail = oldNode.DetectionFailDetail
-			// 只在旧节点有真实检测结果时才 carry forward Available/Latency
-			// （DetectionLastCheck 非零表示做过真实检测）
-			if !oldNode.DetectionLastCheck.IsZero() {
-				newNode.Available = oldNode.Available
-				newNode.Latency = oldNode.Latency
-			}
+			MergeDetectionState(oldNode, newNode)
 			// 带宽结果无条件 carry forward
 			newNode.BandwidthDownMbps = oldNode.BandwidthDownMbps
 			newNode.BandwidthUpMbps = oldNode.BandwidthUpMbps
@@ -70,13 +91,14 @@ func MergePool(oldPool, newPool []*Node) []*Node {
 			continue
 		}
 
-		// 机场节点消失：标记 stale，保留所有状态（含检测结果）
-		oldNode.Stale = true
+		// 旧池可能仍在线提供订阅，只在副本上标记消失。
+		stale := *oldNode
+		stale.Stale = true
 		// LastSeen 保持旧值（最后一次见到的时间）
-		if oldNode.LastSeen.IsZero() {
-			oldNode.LastSeen = now // 兜底：旧行未记录时用当前
+		if stale.LastSeen.IsZero() {
+			stale.LastSeen = now // 兜底：旧行未记录时用当前
 		}
-		result = append(result, oldNode)
+		result = append(result, &stale)
 	}
 
 	return result

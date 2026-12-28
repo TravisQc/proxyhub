@@ -272,8 +272,18 @@ func (s *Server) handleEndpointTestProbe(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	run := s.probeRuns.create(ep.ID, body.Full, len(nodes))
-	go s.runEndpointProbe(run.RunID, nodes, body.Full)
+	// ProbeCore 会在样本上镜像检活结果。下发链可能直接返回在线池指针,
+	// 且即时合并的自建节点不带属主,因此只在独立副本上补属主和检活。
+	snapshot := make([]*subscription.Node, len(nodes))
+	for i, n := range nodes {
+		copyNode := *n
+		if ep.UserID != 0 {
+			copyNode.UserID = ep.UserID
+		}
+		snapshot[i] = &copyNode
+	}
+	run := s.probeRuns.create(ep.ID, body.Full, len(snapshot))
+	go s.runEndpointProbe(run.RunID, snapshot, body.Full)
 	writeJSON(w, run)
 }
 

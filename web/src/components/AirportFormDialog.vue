@@ -47,6 +47,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { isAxiosError } from 'axios'
 import { ElMessage } from 'element-plus'
 import type { Airport } from '@/types'
 import client from '@/api/client'
@@ -147,27 +148,28 @@ const submitForm = async () => {
     : props.airport || usageForm.value.webPageUrl.trim()
       ? { web_page_url: usageForm.value.webPageUrl.trim() }
       : {}
-  if (props.airport) {
-    const updated = await client.put<unknown, Airport>(`/airports/${props.airport.id}`, {
-      name: form.value.name,
-      url: form.value.url,
-      abbr: form.value.abbr,
-      ...usagePayload
-    })
-    ElMessage.success('更新成功')
+  const payload = {
+    name: form.value.name,
+    url: isManual ? '' : form.value.url,
+    abbr: form.value.abbr,
+    ...usagePayload
+  }
+  const editing = props.airport
+  try {
+    const saved = editing
+      ? await client.put<unknown, Airport>(`/airports/${editing.id}`, payload)
+      : await client.post<unknown, Airport>('/airports', {
+          ...payload,
+          source_type: form.value.sourceType
+        })
+    ElMessage.success(editing ? '更新成功' : '添加成功')
     visible.value = false
-    emit('saved', updated, false)
-  } else {
-    const created = await client.post<unknown, Airport>('/airports', {
-      name: form.value.name,
-      url: isManual ? '' : form.value.url,
-      abbr: form.value.abbr,
-      source_type: form.value.sourceType,
-      ...usagePayload
-    })
-    ElMessage.success('添加成功')
-    visible.value = false
-    emit('saved', created, true)
+    emit('saved', saved, !editing)
+  } catch (error) {
+    // 全局拦截器忽略 409,保留表单让用户改名或稍后重试。
+    if (isAxiosError<{ error?: string }>(error) && error.response?.status === 409) {
+      ElMessage.warning(error.response.data?.error || '机场名称冲突或任务进行中，请稍后重试')
+    }
   }
 }
 </script>

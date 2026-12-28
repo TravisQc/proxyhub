@@ -402,6 +402,9 @@ func TestStartAirportRefreshJob_ParallelDifferentAirports(t *testing.T) {
 	}
 
 	// 两个机场的节点都在池中(并行写不丢更新)
+	if got := len(agg.Nodes()); got != 2 {
+		t.Fatalf("pool size after concurrent refresh = %d, want exactly 2", got)
+	}
 	sources := map[string]bool{}
 	for _, n := range agg.Nodes() {
 		sources[n.Source] = true

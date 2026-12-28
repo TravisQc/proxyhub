@@ -85,7 +85,7 @@ func adapterTCPListener(t *testing.T) int {
 }
 
 // TestHealthCheckAdapter_DirectEgressEnabled 开关开:抽样检活经直连拨号器,
-// example.com 由自带 DoH(mock)解析为 127.0.0.1 后连通,结果可用。
+// example.com 由自带 DoH(mock)解析为 127.0.0.1 后 TCP 连通,但裸端口不能通过真实检查。
 func TestHealthCheckAdapter_DirectEgressEnabled(t *testing.T) {
 	dohURL := adapterDoHFixture(t)
 	port := adapterTCPListener(t)
@@ -101,14 +101,14 @@ func TestHealthCheckAdapter_DirectEgressEnabled(t *testing.T) {
 	if len(results) != 1 {
 		t.Fatalf("len(results) = %d, want 1", len(results))
 	}
-	if !results[0].Available {
-		t.Fatalf("Available = false, want true (error: %v)", results[0].Error)
+	if r := results[0]; r.Available || r.Latency <= 0 || r.Error == nil || !strings.Contains(r.Error.Error(), "real request") {
+		t.Fatalf("want TCP success followed by proxy failure, got %+v", r)
 	}
 }
 
 // TestHealthCheckAdapter_DirectEgressBadInterface 网卡不存在时按平台语义分流:
 // 严格平台(macOS)报错透出到 HealthCheckResult.Error,不假性可用;
-// 尽力平台(Linux/其他)降级为仅 DoH,抽样检活照常可用。
+// 尽力平台(Linux/其他)降级为仅 DoH,TCP 正常通过后继续真实检测。
 func TestHealthCheckAdapter_DirectEgressBadInterface(t *testing.T) {
 	dohURL := adapterDoHFixture(t)
 	port := adapterTCPListener(t)
@@ -125,8 +125,8 @@ func TestHealthCheckAdapter_DirectEgressBadInterface(t *testing.T) {
 		t.Fatalf("len(results) = %d, want 1", len(results))
 	}
 	if !detection.BindStrictPlatform() {
-		if !results[0].Available {
-			t.Fatalf("Available = false, want true under DoH-only degrade (error: %v)", results[0].Error)
+		if r := results[0]; r.Available || r.Latency <= 0 || r.Error == nil || !strings.Contains(r.Error.Error(), "real request") {
+			t.Fatalf("want TCP success under DoH-only degradation followed by proxy failure, got %+v", r)
 		}
 		return
 	}

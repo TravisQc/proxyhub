@@ -184,6 +184,10 @@ func (s *Server) handleCreateAirport(w http.ResponseWriter, r *http.Request) {
 		airport, err = s.st.CreateAirportForUser(effUID, req.Name, req.URL)
 	}
 	if err != nil {
+		if errors.Is(err, store.ErrAirportNameConflict) {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "机场名称已被占用，请换一个名称"})
+			return
+		}
 		s.logger.Error("create airport failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -585,7 +589,15 @@ func (s *Server) handleUpdateAirport(w http.ResponseWriter, r *http.Request) {
 		finalAbbr = subscription.NextFreeAbbr(base, used)
 	}
 
-	if err := s.st.UpdateAirportForUser(effUID, id, req.Name, req.URL, finalAbbr); err != nil {
+	if err := s.nodes.UpdateAirportForUser(effUID, id, req.Name, req.URL, finalAbbr); err != nil {
+		if errors.Is(err, aggregator.ErrRefreshConflict) {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "刷新或机场测试进行中，请稍后再改名"})
+			return
+		}
+		if errors.Is(err, store.ErrAirportNameConflict) {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "机场名称冲突，无法安全迁移节点来源"})
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -650,7 +662,7 @@ func (s *Server) handleAirportRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID, key, started, err := s.nodes.StartAirportRefreshJob(store.RefreshTriggerManual, id)
+	jobID, key, started, err := s.nodes.StartAirportRefreshJobForUser(EffectiveUserID(scope), store.RefreshTriggerManual, id)
 	if err != nil {
 		if errors.Is(err, aggregator.ErrRefreshConflict) {
 			http.Error(w, "conflicts with a running full refresh", http.StatusConflict)

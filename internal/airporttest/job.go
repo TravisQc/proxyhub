@@ -23,6 +23,7 @@ func JobKey(airportID int64) string {
 // 安全:订阅 URL 是凭证,不落 params_json(任务中心 API 会原样回显);
 // Run 按 AirportID 经 store 解析 URL(见 GetAirportURL)。
 type JobParams struct {
+	UserID      int64  `json:"user_id,omitempty"` // 与 OpenIDForceFor 同一属主,用于反查任务行
 	AirportID   int64  `json:"airport_id"`
 	AirportName string `json:"airport_name"`
 	Full        bool   `json:"full"`
@@ -73,12 +74,12 @@ type JobKind struct {
 	orch    *Orchestrator
 	store   Store
 	fetch   FetchFunc
-	jobIDOf func(key string) int64
+	jobIDOf func(userID int64, key string) int64
 }
 
 // NewJobKind 构造 kind。jobIDOf 为写入侧反查 jobs 行 id(ADR 0026 样板:
-// Insert 先于 Run 保证查到,同 kind+key 单实例保证唯一,查不到退化 0)。
-func NewJobKind(orch *Orchestrator, st Store, fetch FetchFunc, jobIDOf func(key string) int64) *JobKind {
+// Insert 先于 Run 保证查到,同属主+kind+key 单实例保证唯一,查不到退化 0)。
+func NewJobKind(orch *Orchestrator, st Store, fetch FetchFunc, jobIDOf func(userID int64, key string) int64) *JobKind {
 	return &JobKind{orch: orch, store: st, fetch: fetch, jobIDOf: jobIDOf}
 }
 
@@ -135,7 +136,7 @@ func (k *JobKind) Run(ctx context.Context, params json.RawMessage, _ string, _ f
 		SampleParams: "{}",
 		IsFull:       p.Full,
 		Status:       StatusDiagnosing,
-		JobID:        k.jobIDOf(JobKey(p.AirportID)),
+		JobID:        k.jobIDOf(p.UserID, JobKey(p.AirportID)),
 	}
 	dimsJSON, _ := json.Marshal(diag)
 	run.DimensionsJSON = string(dimsJSON)

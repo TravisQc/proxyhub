@@ -364,29 +364,28 @@ func (s *Store) AllNodeKeys() ([]string, error) {
 	return keys, rows.Err()
 }
 
-// LoadNodePool 读取节点池快照，按 position 排序（stale 节点也返回，由调用方决定过滤）。
-func (s *Store) LoadNodePool() ([]*subscription.Node, error) {
-	return s.loadNodePoolQuery(`SELECT node_key, name, type, server, port, uuid, password, alter_id, cipher, network, tls,
+const nodePoolSelect = `SELECT node_key, name, type, server, port, uuid, password, alter_id, cipher, network, tls,
 	       sni, grpc_service_name, region, source, available, latency_ms, stale, last_seen,
 	       detection_last_check, bandwidth_down, bandwidth_up, bandwidth_check, plugin, plugin_opts,
 	       detection_kind, detection_fail_reason, detection_fail_detail, user_id,
 	       flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority
-		FROM nodes
-		ORDER BY position`)
+		FROM nodes`
+
+// LoadNodePool 读取节点池快照，按 position 排序（stale 节点也返回，由调用方决定过滤）。
+func (s *Store) LoadNodePool() ([]*subscription.Node, error) {
+	return s.loadNodePoolQuery(nodePoolSelect + ` ORDER BY position`)
 }
 
 // LoadNodePoolByUser 读取指定用户分片的节点池快照(ticket 07)。
 // 注:不含 user_id=0 未归属桶——未归属节点在 Invariant B 下应已回填超管;
 // 仍在桶里的行按"不属于任何用户"处理,不与该用户数据混淆。
 func (s *Store) LoadNodePoolByUser(userID int64) ([]*subscription.Node, error) {
-	return s.loadNodePoolQuery(`SELECT node_key, name, type, server, port, uuid, password, alter_id, cipher, network, tls,
-	       sni, grpc_service_name, region, source, available, latency_ms, stale, last_seen,
-	       detection_last_check, bandwidth_down, bandwidth_up, bandwidth_check, plugin, plugin_opts,
-	       detection_kind, detection_fail_reason, detection_fail_detail, user_id,
-	       flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority
-		FROM nodes
-		WHERE user_id = ?
-		ORDER BY position`, userID)
+	return s.loadNodePoolQuery(nodePoolSelect+` WHERE user_id = ? ORDER BY position`, userID)
+}
+
+// LoadNodePoolShard 与 UpsertNodePoolShard 使用相同的属主和来源范围,含下架节点。
+func (s *Store) LoadNodePoolShard(userID int64, source string) ([]*subscription.Node, error) {
+	return s.loadNodePoolQuery(nodePoolSelect+` WHERE user_id = ? AND source = ? ORDER BY position`, userID, source)
 }
 
 func (s *Store) loadNodePoolQuery(query string, args ...any) ([]*subscription.Node, error) {

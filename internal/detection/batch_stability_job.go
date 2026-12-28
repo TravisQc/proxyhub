@@ -11,7 +11,7 @@ import (
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// batchStabilitySingletonKey 批量"出网+稳定性"任务的全局单例 key(同一时刻只跑一个)。
+// batchStabilitySingletonKey 批量"出网+稳定性"任务的单例 key(每个属主同一时刻只跑一个)。
 const batchStabilitySingletonKey = "batch_stability"
 
 // batchStabilityParams 批量"出网+稳定性"参数:节点 key 列表。凭证不入库,活节点经内存旁路传递。
@@ -27,9 +27,8 @@ type batchStabilityParams struct {
 // 与 ExamRunner/SimplifiedExamRunner 签名一致,可直接注入 *Detector.ExamStreamEgressStability。
 type StabilityCheckRunner func(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport
 
-// batchStabilityKind 批量"出网+稳定性"kind:逐节点跑检查,串行,游标续跑,每节点落历史
-// (带 source=stability_check 来源标记)。契约与 batchExamKind 一致:游标 = 已完成节点数计数、
-// CancelEvent 补发 cancelled 终止事件、Resumable = true、全局单例 key。
+// batchStabilityKind 批量"出网+稳定性"kind:逐节点串行检查并落历史(带 source=stability_check 来源标记)。
+// 含凭证的活节点仅在内存中,重启后不能仅凭节点 key 和游标续跑。
 // 事件流复用 BatchExamEvent 结构(wire 格式相同:node_start/node_done/node_error/done/cancelled)。
 type batchStabilityKind struct {
 	runCheck   StabilityCheckRunner
@@ -39,7 +38,7 @@ type batchStabilityKind struct {
 }
 
 func (k *batchStabilityKind) Name() string    { return batchStabilitySingletonKey }
-func (k *batchStabilityKind) Resumable() bool { return true }
+func (k *batchStabilityKind) Resumable() bool { return false }
 
 // CancelEvent 取消时补发的终止事件。
 func (k *batchStabilityKind) CancelEvent() (json.RawMessage, bool) {
@@ -53,7 +52,7 @@ func (k *batchStabilityKind) CancelEvent() (json.RawMessage, bool) {
 	return b, true
 }
 
-// Run 批量检查主循环:解析参数 -> 从游标续跑 -> 逐节点串行检查 -> 每节点落历史 + 推进度。
+// Run 批量检查主循环:解析参数 -> 逐节点串行检查 -> 每节点落历史 + 推进度。
 func (k *batchStabilityKind) Run(ctx context.Context, params json.RawMessage, cursor string, emit func(json.RawMessage), progress func(string)) error {
 	var p batchStabilityParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -63,7 +62,7 @@ func (k *batchStabilityKind) Run(ctx context.Context, params json.RawMessage, cu
 	total := len(p.NodeKeys)
 	startIdx := 0
 
-	// 游标续跑:cursor 是已完成节点数的字符串表示
+	// cursor 表示已完成节点数,仅在活节点仍在内存中时可用作起点。
 	if cursor != "" {
 		completed, err := strconv.Atoi(cursor)
 		if err == nil && completed >= 0 && completed < total {
@@ -248,7 +247,7 @@ func (m *BatchStabilityJobManager) CancelFor(userID int64, key string) bool {
 	return m.mgr.CancelFor(userID, m.kind.Name(), key)
 }
 
-// RecoverInterrupted 重启恢复:批量检查可续跑,从游标续跑。
+// RecoverInterrupted 将重启前仍在运行的批量检查标记为 interrupted,保留已有进度和历史。
 func (m *BatchStabilityJobManager) RecoverInterrupted() error {
 	return m.mgr.RecoverOwn()
 }

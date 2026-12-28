@@ -19,11 +19,11 @@ func TestBatchExamKind_Name(t *testing.T) {
 	}
 }
 
-// TestBatchExamKind_Resumable verifies batch exam is resumable.
+// 活节点只存在于当前进程,有进度游标也不能跨进程续跑。
 func TestBatchExamKind_Resumable(t *testing.T) {
 	k := &batchExamKind{}
-	if !k.Resumable() {
-		t.Error("Resumable() = false, want true")
+	if k.Resumable() {
+		t.Error("Resumable() = true, want false")
 	}
 }
 
@@ -458,8 +458,7 @@ func TestBatchExamKind_Run_ModeFull_UsesFullRunner(t *testing.T) {
 	}
 }
 
-// TestBatchExamKind_Run_LegacyParamsResume_KeepsSimplified verifies upgrade compatibility:
-// params persisted before the mode field existed must resume with the simplified runner.
+// 直接调用 Run 时,内存中已有活节点且参数缺失 mode,仍按 simplified 处理。
 func TestBatchExamKind_Run_LegacyParamsResume_KeepsSimplified(t *testing.T) {
 	nodes := []*subscription.Node{
 		{Name: "node-1", Type: "ss", Server: "example.com", Port: 443},

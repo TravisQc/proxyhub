@@ -2,154 +2,71 @@ package healthcheck
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/taliove/proxyhub/internal/detection"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
 func TestMeasureLatency_Success(t *testing.T) {
-	// 启动一个测试 TCP 服务器
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen() error = %v", err)
+	// 即使代理协议不支持,快筛成功也保留 TCP 延迟,但不能判可用。
+	node := &subscription.Node{Server: "127.0.0.1", Port: tcpListener(t), Type: "unsupported-fixture"}
+	r := NewChecker(time.Second, time.Second, probeURL, 1).Check(context.Background(), node)
+	if r.Latency <= 0 || !r.RealChecked || r.RealLatency != 0 || r.Available || r.FailReason != detection.FailReasonProtocol {
+		t.Errorf("unexpected result: %+v", r)
 	}
-	defer ln.Close()
-
-	addr := ln.Addr().(*net.TCPAddr)
-
-	checker := NewChecker(5*time.Second, 10*time.Second, "https://www.google.com", 10)
-	node := &subscription.Node{
-		Server: "127.0.0.1",
-		Port:   addr.Port,
-	}
-
-	latency, err := checker.measureLatency(context.Background(), node)
-	if err != nil {
-		t.Errorf("measureLatency() error = %v", err)
-	}
-	if latency <= 0 {
-		t.Errorf("latency = %d, want > 0", latency)
+	if r.Error == nil || strings.Contains(r.Error.Error(), "fixture") {
+		t.Error("expected sanitized adapter error")
 	}
 }
 
 func TestMeasureLatency_Timeout(t *testing.T) {
-	t.Skip("Timeout test is flaky depending on network environment")
-
-	checker := NewChecker(100*time.Millisecond, 10*time.Second, "https://www.google.com", 10)
-	// 使用不可路由的私有地址，会触发真正的超时而不是快速拒绝
-	node := &subscription.Node{
-		Server: "10.255.255.1",
-		Port:   9999,
-	}
-
-	_, err := checker.measureLatency(context.Background(), node)
-	if err == nil {
-		t.Error("measureLatency() expected timeout error, got nil")
+	// 用已到期的快筛时限替代环境依赖的外网黑洞地址。
+	node, conns := probeProxy(t, http.StatusOK, nil)
+	r := NewChecker(0, time.Second, probeURL, 1).Check(context.Background(), node)
+	if r.RealChecked || r.Available || r.FailReason != detection.FailReasonTimeout || !errors.Is(r.Error, context.DeadlineExceeded) || conns.Load() != 0 {
+		t.Errorf("want TCP timeout without proxy request, got %+v", r)
 	}
 }
 
 func TestCheck_Available(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen() error = %v", err)
-	}
-	defer ln.Close()
-
-	addr := ln.Addr().(*net.TCPAddr)
-
-	checker := NewChecker(5*time.Second, 10*time.Second, "https://www.google.com", 10)
-	node := &subscription.Node{
-		Name:   "测试节点",
-		Server: "127.0.0.1",
-		Port:   addr.Port,
-	}
-
-	result := checker.Check(context.Background(), node)
-	if !result.Available {
-		t.Errorf("Available = false, want true (error: %v)", result.Error)
-	}
-	if result.Latency <= 0 {
-		t.Errorf("Latency = %d, want > 0", result.Latency)
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
+	r := NewChecker(time.Second, time.Second, probeURL, 1).Check(context.Background(), node)
+	if !r.Available || !r.RealChecked || r.Error != nil || r.FailReason != "" || r.Latency <= 0 || r.RealLatency <= 0 {
+		t.Errorf("expected both checks to pass, got %+v", r)
 	}
 }
 
 func TestCheck_Unavailable(t *testing.T) {
-	t.Skip("Timeout test is flaky depending on network environment")
-
-	checker := NewChecker(100*time.Millisecond, 200*time.Millisecond, "https://www.google.com", 10)
-	node := &subscription.Node{
-		Name:   "不可达节点",
-		Server: "10.255.255.1",
-		Port:   9999,
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	result := checker.Check(context.Background(), node)
-	if result.Available {
-		t.Error("Available = true, want false")
-	}
-	if result.Error == nil {
-		t.Error("Error = nil, want error")
+	node := &subscription.Node{Server: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port}
+	ln.Close()
+	r := NewChecker(time.Second, time.Second, probeURL, 1).Check(context.Background(), node)
+	if r.Available || r.RealChecked || r.Latency != 0 || r.Error == nil || r.FailReason == "" {
+		t.Errorf("want TCP failure without real check, got %+v", r)
 	}
 }
 
 func TestCheckAll_Concurrent(t *testing.T) {
-	// 启动 3 个测试服务器
-	servers := make([]*net.TCPListener, 3)
-	for i := range servers {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("Listen() error = %v", err)
-		}
-		defer ln.Close()
-		servers[i] = ln.(*net.TCPListener)
+	nodes := make([]*subscription.Node, 3)
+	for i := range nodes {
+		nodes[i], _ = probeProxy(t, http.StatusOK, nil)
 	}
-
-	nodes := []*subscription.Node{
-		{Name: "Node1", Server: "127.0.0.1", Port: servers[0].Addr().(*net.TCPAddr).Port},
-		{Name: "Node2", Server: "127.0.0.1", Port: servers[1].Addr().(*net.TCPAddr).Port},
-		{Name: "Node3", Server: "127.0.0.1", Port: servers[2].Addr().(*net.TCPAddr).Port},
+	results := NewChecker(time.Second, time.Second, probeURL, 2).CheckAll(context.Background(), nodes)
+	if len(results) != len(nodes) {
+		t.Fatalf("len(results) = %d, want %d", len(results), len(nodes))
 	}
-
-	checker := NewChecker(5*time.Second, 10*time.Second, "https://www.google.com", 2)
-
-	start := time.Now()
-	results := checker.CheckAll(context.Background(), nodes)
-	elapsed := time.Since(start)
-
-	if len(results) != 3 {
-		t.Errorf("len(results) = %d, want 3", len(results))
-	}
-
 	for i, result := range results {
-		if !result.Available {
-			t.Errorf("result[%d].Available = false, want true (error: %v)", i, result.Error)
+		if result.Node != nodes[i] || !result.Available || !result.RealChecked || result.CheckedAt.IsZero() {
+			t.Errorf("result[%d] = %+v, want matching healthy node", i, result)
 		}
-	}
-
-	// 并发度 2，3 个节点，应该比串行快
-	// 串行约需 3 * latency，并发约需 2 * latency
-	if elapsed > 500*time.Millisecond {
-		t.Logf("CheckAll took %v, may indicate serial execution", elapsed)
-	}
-}
-
-func TestTestRealRequestViaHTTP(t *testing.T) {
-	// 创建一个测试 HTTP 服务器
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
-	}))
-	defer ts.Close()
-
-	checker := NewChecker(5*time.Second, 10*time.Second, ts.URL, 10)
-
-	// 不通过代理直接访问测试服务器（代理测试需要真实代理环境）
-	err := checker.testRealRequestViaHTTP(context.Background(), "")
-	if err != nil {
-		t.Errorf("testRealRequestViaHTTP() error = %v", err)
 	}
 }

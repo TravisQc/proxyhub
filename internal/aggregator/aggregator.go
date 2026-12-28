@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -155,26 +156,25 @@ func New(cfg *config.Config, alerter Notifier, st *store.Store, logger *slog.Log
 	return a
 }
 
-// restoreNodePool 用库里持久化的快照回填内存节点池。
-// 读取失败或快照为空都不算错误——大不了等一次刷新，与旧行为一致。
+// restoreNodePool 启动时整体替换快照。空快照清空池,读取失败则维持原状。
 // 回填时把未归属节点(user_id=0)归一到超管分片(Invariant B),与其他路径同一归一规则。
 func (a *Aggregator) restoreNodePool() {
 	nodes, err := a.st.LoadNodePool()
 	if err != nil {
-		a.logger.Warn("restore node pool failed, starting empty", "error", err)
+		a.logger.Warn("restore node pool failed, keeping current pool", "error", err)
 		return
 	}
-	if len(nodes) == 0 {
-		return
-	}
-	a.mu.Lock()
+	pools := make(map[int64][]*subscription.Node)
 	for _, n := range nodes {
 		shard := a.ownerUserID(n.UserID)
 		n.UserID = shard
-		a.pools[shard] = append(a.pools[shard], n)
+		pools[shard] = append(pools[shard], n)
 	}
+	count := len(pools)
+	a.mu.Lock()
+	a.pools = pools
 	a.mu.Unlock()
-	a.logger.Info("node pool restored from snapshot", "count", len(nodes), "shards", len(a.pools))
+	a.logger.Info("node pool restored from snapshot", "count", len(nodes), "shards", count)
 }
 
 // Nodes 返回合并池(所有分片,跨用户,旧语义)。仅供订阅生成/内部聚合用;
@@ -189,7 +189,8 @@ func (a *Aggregator) NodesForUser(userID int64) []*subscription.Node {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if userID > 0 {
-		return a.pools[userID]
+		// 即时检测会替换切片元素。只复制指针,读者不与池内写回共用底层数组。
+		return slices.Clone(a.pools[userID])
 	}
 	total := 0
 	for _, p := range a.pools {
@@ -588,7 +589,7 @@ func (a *Aggregator) executeForUser(ctx context.Context, rl *runLog, progress fu
 	if fetched.enabled > 0 && fetched.failed == fetched.enabled {
 		owner := fetched.owner
 		a.mu.RLock()
-		pool := a.pools[owner]
+		pool := slices.Clone(a.pools[owner])
 		a.mu.RUnlock()
 
 		errMsg := fmt.Sprintf("%d/%d 机场拉取失败", fetched.failed, fetched.enabled)
@@ -605,11 +606,21 @@ func (a *Aggregator) executeForUser(ctx context.Context, rl *runLog, progress fu
 		available := 0
 		if len(pool) > 0 {
 			cloned := make([]*subscription.Node, len(pool))
+			var candidates []*subscription.Node
 			for i, n := range pool {
 				cp := *n
 				cloned[i] = &cp
+				// 只探测本轮尝试拉取的来源及自建节点,手动/禁用/下架节点原样保留。
+				_, attempted := fetched.airportNodes[n.Source]
+				if !n.Stale && (attempted || n.Source == subscription.SourceSelfHosted) {
+					candidates = append(candidates, &cp)
+				}
 			}
-			available = len(a.checkHealth(ctx, rl, cloned))
+			available = len(a.checkHealth(ctx, rl, candidates))
+			if ctx.Err() != nil {
+				rl.finish(store.RefreshStatusCancelled, 0, 0, len(pool), "cancelled")
+				return
+			}
 
 			a.mu.Lock()
 			a.pools[owner] = cloned
@@ -640,18 +651,28 @@ func (a *Aggregator) executeForUser(ctx context.Context, rl *runLog, progress fu
 
 	// 健康检查：记录每个节点的可用性与延迟，但**不过滤**。
 	// 节点池保留全量数据(包括不可用/慢/重复的)，过滤延迟到订阅生成时。
-	available := a.checkHealth(ctx, rl, allNodes)
+	a.checkHealth(ctx, rl, allNodes)
+	if ctx.Err() != nil {
+		a.mergePartialOnCancel(ctx, rl, fetched)
+		return
+	}
 
-	// MergePool carry-forward：用旧池的检测状态（DetectionLastCheck/Available/Latency/带宽）
-	// 覆盖新池（修复刷新抹掉真实检测结果的 bug），并标记消失节点为 stale。
+	// MergePool 按判定类型和时间选择检测状态,保留带宽结果并标记消失节点为 stale。
 	// per-source 合并(spec-manual-airport-import):stale 扫描集 = 成功拉取来源 ∪
 	// 旧池中"不再现存启用"的来源(删除/禁用/旧名);手动机场(永不拉取)与拉取
 	// 失败机场(本轮无数据)在 preserve 集,节点原样保留(MergePool stale 陷阱)。
 	owner := fetched.owner
 	a.mu.RLock()
-	oldPool := a.pools[owner]
+	oldPool := slices.Clone(a.pools[owner])
 	a.mu.RUnlock()
 	mergedPool := mergePerSource(oldPool, allNodes, fetched, true)
+	// 合并可能保留更有依据的历史判定,刷新报告与告警以合并后的本轮节点为准。
+	available := 0
+	for _, n := range allNodes {
+		if n.Available {
+			available++
+		}
+	}
 
 	// 应用覆盖层（机场节点的 region 编辑;display_name 自 ADR 0047 起走名称槽位,不在此）
 	a.applyOverrides(owner, mergedPool)
@@ -680,7 +701,7 @@ func (a *Aggregator) executeForUser(ctx context.Context, rl *runLog, progress fu
 	a.alertEmptySlots(owner, mergedPool)
 
 	a.logger.Info("aggregation finished",
-		"total", len(fetched.allNodes), "available", len(available), "final", len(mergedPool))
+		"total", len(fetched.allNodes), "available", available, "final", len(mergedPool))
 
 	status := store.RefreshStatusSuccess
 	errMsg := ""
@@ -693,10 +714,10 @@ func (a *Aggregator) executeForUser(ctx context.Context, rl *runLog, progress fu
 		}
 	}
 	rl.event(levelInfo, stageDone, fmt.Sprintf("刷新完成：最终节点池 %d 个(含不可用/慢速节点)", len(mergedPool)),
-		map[string]any{"total": len(mergedPool), "available": len(available)})
-	rl.finish(status, len(fetched.allNodes), len(available), len(mergedPool), errMsg)
+		map[string]any{"total": len(mergedPool), "available": available})
+	rl.finish(status, len(fetched.allNodes), available, len(mergedPool), errMsg)
 
-	a.checkAlerts(fetched.airportNodes, len(available))
+	a.checkAlerts(fetched.airportNodes, available)
 }
 
 // fetchAirports 拉取全部启用机场的订阅；单个机场失败不阻断，仅计入失败数。
@@ -861,48 +882,40 @@ func (a *Aggregator) fetchConcurrency() int {
 
 // checkHealth 健康检查所有节点,记录延迟到每个节点对象及 DB,返回可用节点列表(仅供告警统计)。
 // **不过滤节点** — 节点池保留全量数据,过滤延迟到订阅生成时。
-// **仅更新 Latency,不改 Available**(Available 由真实检测控制;从未检测的节点用 TCP 连通性降级判定)。
+// TCP 失败标 health,实际进入代理请求阶段标 real。延迟沿用 TCP 毫秒口径。
 func (a *Aggregator) checkHealth(ctx context.Context, rl *runLog, allNodes []*subscription.Node) (available []*subscription.Node) {
 	rl.event(levelInfo, stageCheck, fmt.Sprintf("开始健康检查，共 %d 个节点", len(allNodes)), nil)
 	checkStart := time.Now()
 	results := a.checker.CheckAll(ctx, allNodes)
 	healthRecords := make([]store.HealthRecord, 0, len(results))
 	for _, r := range results {
-		// 只更新 Latency 和 LastCheck,不动 Available
-		r.Node.Latency = r.Latency
-		r.Node.LastCheck = time.Now()
-
-		// 降级逻辑:如果节点从未做过真实检测(DetectionLastCheck 零值),用 TCP 连通性给个初始 Available
-		if r.Node.DetectionLastCheck.IsZero() {
-			r.Node.Available = r.Available
-			// 来源标记:本次 Available 由 TCP 快检写下(幂等;真实检测节点进不了此分支,不会被降级)
-			r.Node.DetectionKind = subscription.DetectionKindHealth
-			// 失败原因:TCP 不通时分类记录,连通时清空(ticket 0017)
-			if r.Available {
-				r.Node.DetectionFailReason = ""
-				r.Node.DetectionFailDetail = ""
-			} else if r.Error != nil {
-				r.Node.DetectionFailReason = detection.ClassifyFailure(r.Error)
-				r.Node.DetectionFailDetail = detection.TruncateFailDetail(r.Error.Error())
-			}
+		if ctx.Err() != nil && errors.Is(r.Error, ctx.Err()) {
+			continue // 主动取消不是节点故障,不写历史也不覆盖旧判定。
 		}
+		n := r.Node
+		previous := *n
+		n.LastCheck = r.CheckedAt
+		n.Latency, n.Available = r.Latency, r.Available
+		n.DetectionKind, n.DetectionLastCheck = subscription.DetectionKindHealth, time.Time{}
+		if r.RealChecked {
+			n.DetectionKind, n.DetectionLastCheck = subscription.DetectionKindReal, n.LastCheck
+		}
+		n.DetectionFailReason, n.DetectionFailDetail = r.FailReason, ""
+		if r.Error != nil {
+			n.DetectionFailDetail = detection.TruncateFailDetail(r.Error.Error())
+		}
+		// 全部拉取失败时直接检查保留池,也须遵循与 MergePool 一致的优先级。
+		subscription.MergeDetectionState(&previous, n)
 
 		healthRecords = append(healthRecords, store.HealthRecord{
 			NodeKey:   r.Node.NodeKey(),
 			Name:      r.Node.Name,
 			Source:    r.Node.Source,
-			Available: r.Available, // 记录 TCP 连通性(历史查询用),但不影响节点 Available 字段
+			Available: r.Available, // 历史记录本次实际观测,不回填旧值。
 			LatencyMS: r.Latency,
 		})
-		// available 统计:优先用真实检测结果(DetectionLastCheck 非零),降级到 TCP
-		if r.Node.DetectionLastCheck.IsZero() {
-			if r.Available {
-				available = append(available, r.Node)
-			}
-		} else {
-			if r.Node.Available {
-				available = append(available, r.Node)
-			}
+		if n.Available {
+			available = append(available, n)
 		}
 	}
 	if err := a.st.RecordHealth(healthRecords); err != nil {
@@ -1097,13 +1110,15 @@ func (a *Aggregator) applyOverrides(userID int64, pool []*subscription.Node) {
 		a.logger.Warn("load node overrides failed", "error", err)
 		return
 	}
-	for _, n := range pool {
+	for i, n := range pool {
 		if n.Source == subscription.SourceSelfHosted {
 			continue // 自建节点不走覆盖层
 		}
 		if override, exists := overrides[n.NodeKey()]; exists {
-			if override.Region != "" {
-				n.Region = override.Region
+			if override.Region != "" && override.Region != n.Region {
+				updated := *n
+				updated.Region = override.Region
+				pool[i] = &updated
 			}
 		}
 	}
@@ -1180,7 +1195,7 @@ func (a *Aggregator) mergePartialOnCancel(ctx context.Context, rl *runLog, fetch
 
 	owner := fetched.owner
 	a.mu.RLock()
-	oldPool := a.pools[owner]
+	oldPool := slices.Clone(a.pools[owner])
 	a.mu.RUnlock()
 	newPool := mergePerSource(oldPool, fetched.allNodes, fetched, false)
 	a.applyOverrides(owner, newPool)
@@ -1204,5 +1219,4 @@ func (a *Aggregator) mergePartialOnCancel(ctx context.Context, rl *runLog, fetch
 		fmt.Sprintf("刷新已取消：%d 个机场已拉取部分照常入池，未拉取机场保持原状", len(fetchedSources(fetched))),
 		map[string]any{"fetched_airports": len(fetchedSources(fetched))})
 	rl.finish(store.RefreshStatusCancelled, len(fetched.allNodes), 0, len(newPool), "cancelled")
-	a.checkAlerts(fetched.airportNodes, 0)
 }

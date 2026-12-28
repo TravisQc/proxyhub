@@ -69,7 +69,7 @@ func (c *ProbeCore) Probe(ctx context.Context, nodes []*subscription.Node, full 
 		// 取消诱导的失败(ctx.Canceled)不是真实测量:不回写池、不计进度,
 		// 避免把"被取消"误诊为节点不可用污染池状态(issue 0025)。
 		// outcome 仍记录(Checked=false),调用方据此排除明细/统计。
-		if cancelled && errors.Is(r.Error, context.Canceled) {
+		if cancelled && errors.Is(r.Error, ctx.Err()) {
 			outcomes = append(outcomes, &ProbeOutcome{Node: r.Node, Error: r.Error})
 			continue
 		}
@@ -98,16 +98,22 @@ func uncheckedOutcomes(sampled []*subscription.Node) []*ProbeOutcome {
 	return outcomes
 }
 
-// writeBack persists one check result to the node pool (reusing the global
-// health-check writeback path) and mirrors it onto the in-memory node.
+// writeBack persists one check result to the owner's pool and mirrors it
+// onto the private probe snapshot for scoring.
 // Failures are classified by reason (ticket 0017).
 func (c *ProbeCore) writeBack(r *HealthCheckResult) {
-	failReason, failDetail := "", ""
+	mode := "quick"
+	if r.RealChecked {
+		mode = "real"
+	}
+	failReason, failDetail := r.FailReason, ""
 	if !r.Available && r.Error != nil {
-		failReason = detection.ClassifyFailure(r.Error)
+		if failReason == "" {
+			failReason = detection.ClassifyFailure(r.Error)
+		}
 		failDetail = r.Error.Error()
 	}
-	c.writer.UpdateNodeTestResult(r.Node.NodeKey(), "quick", r.Available, r.Latency, 0, 0, failReason, failDetail)
+	c.writer.UpdateNodeTestResultForUser(r.Node.UserID, r.Node.NodeKey(), mode, r.Available, r.Latency, 0, 0, failReason, failDetail)
 	r.Node.Available = r.Available
 	r.Node.Latency = r.Latency
 }

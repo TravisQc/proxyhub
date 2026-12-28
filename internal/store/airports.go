@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -110,6 +111,9 @@ func (n *SelfHostedNode) ToNode() *subscription.Node {
 	}
 }
 
+// ErrAirportNameConflict 机场来源名已被占用或无法唯一定位来源分片。
+var ErrAirportNameConflict = errors.New("airport name conflict")
+
 // CreateAirport 添加机场。
 // 未指定属主(旧调用/直接库调用)时归一到首个 super_admin(ticket 07 Invariant B);
 // 没有超管(初始化前)才落未归属桶 0。
@@ -147,11 +151,23 @@ func (s *Store) CreateManualAirportForUser(userID int64, name string) (*Airport,
 }
 
 func (s *Store) createAirportForUser(userID int64, name, url, sourceType string) (*Airport, error) {
+	if name == subscription.SourceSelfHosted {
+		return nil, ErrAirportNameConflict
+	}
+	// 旧表允许重名,用一条写语句完成查重和创建,避免并发请求都通过预检。
 	result, err := s.db.Exec(
-		`INSERT INTO airports (name, url, user_id, source_type) VALUES (?, ?, ?, ?)`,
-		name, url, userID, sourceType)
+		`INSERT INTO airports (name, url, user_id, source_type)
+		 SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM airports WHERE user_id = ? AND name = ?)`,
+		name, url, userID, sourceType, userID, name)
 	if err != nil {
 		return nil, fmt.Errorf("insert airport: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, ErrAirportNameConflict
 	}
 
 	id, _ := result.LastInsertId()
@@ -484,19 +500,40 @@ func (s *Store) DeleteAirportForUser(userID, id int64) error {
 	return nil
 }
 
-// UpdateAirportForUser 按属主更新机场(ticket 07);行属他人时 ErrNotFound。
-// userID=0 = 全局视角(测试逃生舱/超管未切换时使用),属主校验跳过。
+// UpdateAirportForUser 按属主更新机场,改名时同事务迁移节点和订阅地址的机场筛选。
+// userID=0 只跳过访问校验,迁移始终按机场的实际属主(含未归属桶 0)隔离。
 func (s *Store) UpdateAirportForUser(userID, id int64, name, url, abbr string) error {
-	if userID == 0 {
-		return s.UpdateAirport(id, name, url, abbr)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	res, err := s.db.Exec(
+	defer tx.Rollback()
+
+	var oldName string
+	var owner int64
+	err = tx.QueryRow(`SELECT name, user_id FROM airports WHERE id = ? AND (? = 0 OR user_id = ?)`,
+		id, userID, userID).Scan(&oldName, &owner)
+	if err == sql.ErrNoRows {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("query airport: %w", err)
+	}
+	if name != oldName {
+		if err := renameAirportSource(tx, owner, id, oldName, name); err != nil {
+			return err
+		}
+	}
+	res, err := tx.Exec(
 		`UPDATE airports SET name = ?, url = ?, abbr = ? WHERE id = ? AND user_id = ?`,
-		name, url, abbr, id, userID)
+		name, url, abbr, id, owner)
 	if err != nil {
 		return fmt.Errorf("update airport: %w", err)
 	}
-	return checkAffected(res)
+	if err := checkAffected(res); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CreateSelfHostedNode 添加自建节点
@@ -641,12 +678,7 @@ func (s *Store) SaveSystemSettings(settings map[string]string) error {
 
 // UpdateAirport 更新机场信息（含简称）
 func (s *Store) UpdateAirport(id int64, name, url, abbr string) error {
-	query := `UPDATE airports SET name = ?, url = ?, abbr = ? WHERE id = ?`
-	_, err := s.db.Exec(query, name, url, abbr, id)
-	if err != nil {
-		return fmt.Errorf("update airport: %w", err)
-	}
-	return nil
+	return s.UpdateAirportForUser(0, id, name, url, abbr)
 }
 
 // GetUsedAbbrs returns all abbreviations currently in use by airports,

@@ -50,7 +50,10 @@ func TestJobKind_RunCompletes(t *testing.T) {
 	orch := NewOrchestrator(st, &FakeHealthChecker{}, &FakePoolWriter{})
 	kind := NewJobKind(orch, st,
 		fakeFetch(&DiagnosticResult{HTTPStatus: 200, NodeCount: 3}, testNodes(3)),
-		func(key string) int64 {
+		func(userID int64, key string) int64 {
+			if userID != 11 {
+				t.Errorf("jobIDOf userID = %d, want 11", userID)
+			}
 			if key != "airport-7" {
 				t.Errorf("jobIDOf key = %q, want airport-7", key)
 			}
@@ -59,7 +62,7 @@ func TestJobKind_RunCompletes(t *testing.T) {
 
 	var cursors []string
 	err := kind.Run(context.Background(),
-		jobParams(t, JobParams{AirportID: 7, AirportName: "TestAirport", Full: true}),
+		jobParams(t, JobParams{UserID: 11, AirportID: 7, AirportName: "TestAirport", Full: true}),
 		"", nil, func(c string) { cursors = append(cursors, c) })
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
@@ -97,7 +100,7 @@ func TestJobKind_RunFailedMapsToError(t *testing.T) {
 	orch := NewOrchestratorWithPoolOps(st, &FakeHealthChecker{}, &FakePoolWriter{}, &MockPoolOperations{})
 	kind := NewJobKind(orch, st,
 		fakeFetch(&DiagnosticResult{HTTPStatus: 0}, nil), // URL 不可达
-		func(string) int64 { return 0 })
+		func(int64, string) int64 { return 0 })
 
 	err := kind.Run(context.Background(),
 		jobParams(t, JobParams{AirportID: 1, AirportName: "TestAirport"}),
@@ -144,7 +147,7 @@ func TestJobKind_RunCancelled(t *testing.T) {
 	orch := NewOrchestrator(st, checker, writer)
 	kind := NewJobKind(orch, st,
 		fakeFetch(&DiagnosticResult{HTTPStatus: 200, NodeCount: 3}, testNodes(3)),
-		func(string) int64 { return 9 })
+		func(int64, string) int64 { return 9 })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -201,7 +204,7 @@ func TestJobKind_CancelDuringFetchNoRun(t *testing.T) {
 			<-ctx.Done()
 			return &DiagnosticResult{}, nil
 		},
-		func(string) int64 { return 0 })
+		func(int64, string) int64 { return 0 })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -232,7 +235,7 @@ func TestJobKind_RunResolvesURLFromStore(t *testing.T) {
 			gotURL = url
 			return &DiagnosticResult{HTTPStatus: 200, NodeCount: 2}, testNodes(2)
 		},
-		func(string) int64 { return 0 })
+		func(int64, string) int64 { return 0 })
 
 	// params 不含 airport_url;URL 必须由 Run 从 store 解析
 	err := kind.Run(context.Background(),
@@ -258,7 +261,7 @@ func TestJobKind_RunFailsWhenAirportDeleted(t *testing.T) {
 			fetchCalled = true
 			return &DiagnosticResult{}, nil
 		},
-		func(string) int64 { return 0 })
+		func(int64, string) int64 { return 0 })
 
 	err := kind.Run(context.Background(),
 		json.RawMessage(`{"airport_id":7,"airport_name":"TestAirport"}`),
@@ -295,7 +298,7 @@ func TestJobKind_RecoverMarksInterrupted(t *testing.T) {
 
 	mgr := jobs.NewManager(jobStore)
 	orch := NewOrchestrator(NewFakeStore(t), &FakeHealthChecker{}, &FakePoolWriter{})
-	mgr.Register(NewJobKind(orch, NewFakeStore(t), fakeFetch(&DiagnosticResult{}, nil), func(string) int64 { return 0 }))
+	mgr.Register(NewJobKind(orch, NewFakeStore(t), fakeFetch(&DiagnosticResult{}, nil), func(int64, string) int64 { return 0 }))
 	if err := mgr.RecoverOwn(); err != nil {
 		t.Fatalf("RecoverOwn() error = %v", err)
 	}

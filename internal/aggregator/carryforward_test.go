@@ -3,6 +3,7 @@ package aggregator
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,7 +17,7 @@ func TestAggregator_CarryForwardDetectionState(t *testing.T) {
 	a, st := newTestAggregator(t)
 
 	// 创建测试机场服务器，返回固定节点
-	node1 := "trojan://pw@1.1.1.1:8388#HK01"
+	node1 := fmt.Sprintf("trojan://pw@127.0.0.1:%d#HK01", closedPort(t))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(node1))))
 	}))
@@ -33,13 +34,16 @@ func TestAggregator_CarryForwardDetectionState(t *testing.T) {
 		t.Fatalf("RunOnce() first error = %v", err)
 	}
 
-	// 模拟真实检测：直接修改内存池的检测状态
+	// 明确模拟一小时前的真实检测。仅时间戳不能区分即时 TCP 检查和真实检测。
 	if len(a.NodesForUser(0)) != 1 {
 		t.Fatalf("first round: nodes len = %d, want 1", len(a.NodesForUser(0)))
 	}
-	a.NodesForUser(0)[0].Available = false
-	a.NodesForUser(0)[0].Latency = 999
-	a.NodesForUser(0)[0].DetectionLastCheck = detectionTime
+	previous := *a.NodesForUser(0)[0]
+	previous.Available = false
+	previous.Latency = 999
+	previous.DetectionKind = subscription.DetectionKindReal
+	previous.DetectionLastCheck = detectionTime
+	a.SetNodesForUser(0, []*subscription.Node{&previous})
 	// 持久化修改后的状态（模拟检测完成后的写回）
 	if err := st.SaveNodePool(a.NodesForUser(0)); err != nil {
 		t.Fatalf("save detection state error = %v", err)

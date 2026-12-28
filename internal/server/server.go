@@ -55,6 +55,8 @@ type NodeSource interface {
 	StartAirportRefreshJob(trigger string, airportID int64) (jobID int64, key string, started bool, err error)
 	// StartAirportRefreshJobForUser 与 StartAirportRefreshJob 同语义,但携带属主 userID(ticket 07)。
 	StartAirportRefreshJobForUser(userID int64, trigger string, airportID int64) (jobID int64, key string, started bool, err error)
+	// UpdateAirportForUser 改名时同步持久化和在线节点来源,与刷新、机场测试互斥。
+	UpdateAirportForUser(userID, id int64, name, url, abbr string) error
 	// CancelRefresh 取消指定 key 的刷新任务;无进行中任务返回 false。
 	CancelRefresh(key string) bool
 	// CancelRefreshForUser 取消指定用户进行中刷新的任务 key(ticket 07)。
@@ -174,7 +176,7 @@ func New(cfg *config.Config, st *store.Store, nodes NodeSource, webFS fs.FS, log
 			}),
 		)
 
-		// 批量体检任务管理器:精简体检(出网 + 稳定性 + 基准下行),游标续跑,
+		// 批量体检任务管理器:精简体检(出网 + 稳定性 + 基准下行),逐节点记进度,
 		// 每节点完成回调复用 onExamComplete(落历史 + 触发标签重算)。
 		// 批量任务 per-node 回调在 Run 期间触发,任务行必处 running;key 是全局单例常量。
 		s.batchExamJobs = detection.NewBatchExamJobManager(
@@ -205,7 +207,7 @@ func New(cfg *config.Config, st *store.Store, nodes NodeSource, webFS fs.FS, log
 			}),
 		)
 
-		// 批量"出网+稳定性"任务管理器:全局单例 + 游标续跑,契约同批量体检。
+		// 批量"出网+稳定性"任务管理器:按属主单例,契约同批量体检。
 		s.batchStabilityJobs = detection.NewBatchStabilityJobManager(
 			detectionService.ExamStreamEgressStability,
 			func(userID int64, nodeKey string, report detection.ExamReport) {
@@ -217,7 +219,7 @@ func New(cfg *config.Config, st *store.Store, nodes NodeSource, webFS fs.FS, log
 			}),
 		)
 
-		// 批量快速测速任务管理器:仅基准下行(与体检基准行同口径),游标续跑,
+		// 批量快速测速任务管理器:仅基准下行(与体检基准行同口径),逐节点记进度,
 		// 每节点完成回调写回节点视图带宽字段(node_health + 内存池,上行保留)。
 		s.speedtestJobs = detection.NewBatchSpeedtestJobManager(
 			detectionService.TestBaselineDown,
@@ -263,8 +265,10 @@ func New(cfg *config.Config, st *store.Store, nodes NodeSource, webFS fs.FS, log
 		s.testOrchestrator,
 		storeAdapter,
 		airporttest.SubscriptionFetch(subFetcher),
-		// 写入侧反查 job id(ADR 0026 样板):Run 期间本任务行必 running,同 kind+key 单实例保证唯一。
-		func(key string) int64 { return s.findRunningJobID(airporttest.JobKindName, key) },
+		// 任务按属主分片,报告只关联本分片运行中的任务。
+		func(userID int64, key string) int64 {
+			return s.findRunningJobIDForUser(userID, airporttest.JobKindName, key)
+		},
 	))
 	if err := s.airportTestJobs.RecoverOwn(); err != nil {
 		logger.Error("airport test jobs recover failed", "error", err)
@@ -534,7 +538,7 @@ func (s *Server) syncSelfHostedNodeIdentityForUser(userID int64, nodeKey, name, 
 }
 
 // RecoverJobs 重启恢复:把上次进程遗留的 running 任务恢复或标记中断。
-// 单发任务(exam/exam_stability)标记 interrupted,批量任务(batch_exam/batch_stability/batch_speedtest)从游标续跑。
+// 单发任务和依赖内存节点的批量体检、稳定性检测及测速都标记 interrupted。
 // best-effort:失败只记日志。由 main 在对外服务前调用。
 func (s *Server) RecoverJobs() {
 	if s.examJobs != nil {

@@ -155,7 +155,7 @@ func (o *Orchestrator) persistFailedRun(ctx context.Context, run *TestRun, start
 //     - URL不通:failed,error_message 明确("订阅URL不可达且池内无已同步节点")
 //  3. 评分:URL不通时拉取健康N/A，权重重归一(可用率5/9+延迟3/9+地区1/9)
 //
-// airportName 用于 poolOps.LoadPoolBySource 匹配池内节点(按 nodes.source 字段)。
+// airportName 与机场属主一起限定池内节点分片。
 // 返回更新后的 run(含 overall_score/dimensions_json)。
 //
 // 取消语义(issue 0025 任务化):ctx 中断即停止;已完成的检活写回不回滚
@@ -172,8 +172,12 @@ func (o *Orchestrator) RunTest(ctx context.Context, run *TestRun, airportName st
 	poolHasNodes := false
 
 	if o.poolOps != nil {
-		// 查询池中该机场节点
-		poolNodes, err := o.poolOps.LoadPoolBySource(airportName)
+		// 池查询和池空补救共用同一属主,不能借用另一用户同名机场的节点。
+		ownerID, err := o.store.GetAirportUserID(ctx, run.AirportID)
+		if err != nil {
+			return nil, fmt.Errorf("resolve airport owner: %w", err)
+		}
+		poolNodes, err := o.poolOps.LoadPoolBySource(ownerID, airportName)
 		if err != nil {
 			return nil, fmt.Errorf("load pool by source: %w", err)
 		}
@@ -197,11 +201,9 @@ func (o *Orchestrator) RunTest(ctx context.Context, run *TestRun, airportName st
 				}
 				return run, nil
 			}
-			// URL通且有节点:upsert入池。属主归一(issue #143 跨用户隔离):
-			// 分片 upsert 按 (机场名, 属主) 双重限定,两用户同名机场互不影响。
-			ownerID, err := o.store.GetAirportUserID(ctx, run.AirportID)
-			if err != nil {
-				return nil, fmt.Errorf("resolve airport owner: %w", err)
+			// 拉取内容不带属主,入池和检活写回前均以机场属主为准。
+			for _, n := range fetchedNodes {
+				n.UserID = ownerID
 			}
 			if err := o.poolOps.UpsertAirportNodes(ctx, airportName, ownerID, fetchedNodes); err != nil {
 				return nil, fmt.Errorf("upsert airport nodes: %w", err)

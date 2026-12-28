@@ -26,6 +26,7 @@ import (
 
 // fakeNodes 实现 NodeSource
 type fakeNodes struct {
+	st          *store.Store
 	nodes       []*subscription.Node
 	refreshErr  error // StartRefreshJob 返回的错误（模拟刷新冲突等场景）
 	purgeErr    error // PurgeAirportNodes 返回的错误（模拟清空与刷新冲突等场景）
@@ -77,6 +78,9 @@ func (f *fakeNodes) StartRefreshJobForUser(userID int64, trigger string) (int64,
 }
 func (f *fakeNodes) StartAirportRefreshJobForUser(userID int64, trigger string, airportID int64) (int64, string, bool, error) {
 	return f.StartAirportRefreshJob(trigger, airportID)
+}
+func (f *fakeNodes) UpdateAirportForUser(userID, id int64, name, url, abbr string) error {
+	return f.st.UpdateAirportForUser(userID, id, name, url, abbr)
 }
 func (f *fakeNodes) CancelRefreshForUser(userID int64, key string) bool { return true }
 func (f *fakeNodes) UpdateNodeTestResultForUser(userID int64, nodeKey, mode string, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool {
@@ -197,7 +201,7 @@ func newTestServer(t *testing.T, nodes []*subscription.Node) (*Server, *store.St
 	}
 	geo := geoip.NewResolver(st, "")
 
-	fakeNodeSource := &fakeNodes{nodes: nodes}
+	fakeNodeSource := &fakeNodes{st: st, nodes: nodes}
 
 	// 构造真实的 DetectionService 以支持节点测试 handler
 	detector := detection.NewDetector(4, time.Second, time.Second)

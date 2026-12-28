@@ -24,7 +24,7 @@ const (
 )
 
 // normalizeBatchExamMode 归一化批量体检模式:空(老任务 params 无此字段,或调用方未指定)
-// 一律落 simplified,保证升级后重启游标续跑口径不漂移;未知值报错而非静默降级。
+// 一律落 simplified;未知值报错而非静默降级。
 func normalizeBatchExamMode(mode string) (string, error) {
 	switch mode {
 	case "", BatchExamModeSimplified:
@@ -38,7 +38,7 @@ func normalizeBatchExamMode(mode string) (string, error) {
 	}
 }
 
-// newBatchExamParams 构造批量体检参数:mode 归一化后显式落 params,任务中心与续跑口径自描述。
+// newBatchExamParams 构造批量体检参数:mode 归一化后显式落 params,供任务中心展示。
 func newBatchExamParams(nodeKeys []string, scope, mode string) (batchExamParams, error) {
 	normalized, err := normalizeBatchExamMode(mode)
 	if err != nil {
@@ -63,8 +63,7 @@ type batchExamParams struct {
 	NodeKeys []string `json:"node_keys"`
 	// Scope 触发范围标记("all"/"selected"),仅用于任务中心展示,不影响执行语义
 	Scope string `json:"scope,omitempty"`
-	// Mode 体检模式:simplified(默认)| full(完整四段)。老任务 params 无此字段,
-	// 归一化时按 simplified 处理(升级后重启游标续跑口径不漂移)。
+	// Mode 体检模式:simplified(默认)| full(完整四段)| backfill(补齐信息)。
 	Mode string `json:"mode,omitempty"`
 	// UserID 任务属主(多租户):旁路与回调按属主索引,0 = 未归属(旧调用路径)。
 	UserID int64 `json:"user_id,omitempty"`
@@ -74,7 +73,8 @@ type batchExamParams struct {
 // 与 ExamRunner 签名一致,可直接注入。
 type SimplifiedExamRunner func(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport
 
-// batchExamKind 批量体检 kind:逐节点体检(模式由 params 选 runner),串行或低并发,游标续跑,每节点落历史。
+// batchExamKind 批量体检 kind:逐节点体检(模式由 params 选 runner),每节点落历史并记录进度。
+// 含凭证的活节点仅在内存中,重启后不能仅凭节点 key 和游标续跑。
 type batchExamKind struct {
 	runSimplified SimplifiedExamRunner
 	runFull       ExamRunner                                            // full 模式:完整四段,与单节点深度体检同口径
@@ -85,7 +85,7 @@ type batchExamKind struct {
 }
 
 func (k *batchExamKind) Name() string    { return "batch_exam" }
-func (k *batchExamKind) Resumable() bool { return true }
+func (k *batchExamKind) Resumable() bool { return false }
 
 // CancelEvent 取消时补发的终止事件。
 func (k *batchExamKind) CancelEvent() (json.RawMessage, bool) {
@@ -124,7 +124,7 @@ func (k *batchExamKind) resolveRunner(mode string) (SimplifiedExamRunner, error)
 	return k.runSimplified, nil
 }
 
-// Run 批量体检主循环:解析参数 -> 按 mode 选 runner -> 从游标续跑 -> 逐节点串行体检 -> 每节点落历史 + 推进度。
+// Run 批量体检主循环:解析参数 -> 按 mode 选 runner -> 逐节点串行体检 -> 每节点落历史 + 推进度。
 func (k *batchExamKind) Run(ctx context.Context, params json.RawMessage, cursor string, emit func(json.RawMessage), progress func(string)) error {
 	var p batchExamParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -140,7 +140,7 @@ func (k *batchExamKind) Run(ctx context.Context, params json.RawMessage, cursor 
 	total := len(p.NodeKeys)
 	startIdx := 0
 
-	// 游标续跑:cursor 是已完成节点数的字符串表示
+	// cursor 表示已完成节点数,仅在活节点仍在内存中时可用作起点。
 	if cursor != "" {
 		completed, err := strconv.Atoi(cursor)
 		if err == nil && completed >= 0 && completed < total {
@@ -352,7 +352,7 @@ func (m *BatchExamJobManager) CancelFor(userID int64, key string) bool {
 	return m.mgr.CancelFor(userID, m.kind.Name(), key)
 }
 
-// RecoverInterrupted 重启恢复:批量体检可续跑,从游标续跑。
+// RecoverInterrupted 将重启前仍在运行的批量体检标记为 interrupted,保留已有进度和历史。
 func (m *BatchExamJobManager) RecoverInterrupted() error {
 	return m.mgr.RecoverOwn()
 }
