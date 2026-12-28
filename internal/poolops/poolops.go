@@ -8,6 +8,7 @@ package poolops
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/taliove/proxyhub/internal/region"
@@ -16,7 +17,7 @@ import (
 )
 
 // upsertMu 串行化全部 StoreAdapter 实例的池写。UpsertAirportNodes 是
-// "读全池-改本机场-写本机场分片":读-改-写跨两条 DB 语句,并行写同机场会
+// "读本机场分片-合并-写本机场分片":读-改-写跨两条 DB 语句,并行写同机场会
 // lost update(后写覆盖先写)。包级而非实例级:aggregator(单机场刷新)与
 // server(机场测试池空补救)各自 new 适配器,而节点池同一进程只有一份,
 // 写必须全局串行。
@@ -24,8 +25,8 @@ var upsertMu sync.Mutex
 
 // Operations 抽象节点池的按源加载与单机场 upsert。
 type Operations interface {
-	// LoadPoolBySource 返回池中指定来源(机场名)的在架节点(不含 stale)。
-	LoadPoolBySource(source string) ([]*subscription.Node, error)
+	// LoadPoolBySource 返回指定属主和来源(机场名)的在架节点(不含 stale)。
+	LoadPoolBySource(userID int64, source string) ([]*subscription.Node, error)
 	// UpsertAirportNodes 把新拉取的节点合并进池(单机场范围):
 	// 该机场旧节点走 MergePool carry-forward,其他机场节点不动。
 	// userID 为机场属主(issue #143 跨用户隔离):机场名是用户自选字符串,
@@ -47,20 +48,13 @@ func NewStoreAdapter(st *store.Store, rec *region.Recognizer) *StoreAdapter {
 	return &StoreAdapter{store: st, rec: rec}
 }
 
-// LoadPoolBySource 返回池中匹配来源(机场名)的节点,排除 stale。
-func (a *StoreAdapter) LoadPoolBySource(source string) ([]*subscription.Node, error) {
-	allNodes, err := a.store.LoadNodePool()
+// LoadPoolBySource 只读本用户本机场的分片,排除 stale。
+func (a *StoreAdapter) LoadPoolBySource(userID int64, source string) ([]*subscription.Node, error) {
+	nodes, err := a.store.LoadNodePoolShard(userID, source)
 	if err != nil {
 		return nil, fmt.Errorf("load node pool: %w", err)
 	}
-
-	var filtered []*subscription.Node
-	for _, n := range allNodes {
-		if n.Source == source && !n.Stale {
-			filtered = append(filtered, n)
-		}
-	}
-	return filtered, nil
+	return slices.DeleteFunc(nodes, func(n *subscription.Node) bool { return n.Stale }), nil
 }
 
 // UpsertAirportNodes 单机场 upsert:复用全局刷新口径(地区识别 + MergePool),
@@ -85,20 +79,10 @@ func (a *StoreAdapter) UpsertAirportNodes(ctx context.Context, airportName strin
 	upsertMu.Lock()
 	defer upsertMu.Unlock()
 
-	// 第二步:加载当前池,取本机场本属主的旧节点(含 stale:MergePool 靠它做
-	// carry-forward 与消失标记)。属主谓词(issue #143):两用户可有同名机场,
-	// 只按 source 过滤会把对方用户节点并入 MergePool——消失被误判 stale、
-	// position 被本轮重写。其他机场/其他用户的节点不参与本次读写。
-	oldPool, err := a.store.LoadNodePool()
+	// 第二步:只加载本机场本属主的旧节点(含 stale),不扫描并解码其他来源。
+	airportOldPool, err := a.store.LoadNodePoolShard(userID, airportName)
 	if err != nil {
 		return fmt.Errorf("load old pool: %w", err)
-	}
-
-	var airportOldPool []*subscription.Node
-	for _, n := range oldPool {
-		if n.Source == airportName && n.UserID == userID {
-			airportOldPool = append(airportOldPool, n)
-		}
 	}
 
 	// 第三步:只对该机场的旧节点做 MergePool(carry-forward 检测状态),

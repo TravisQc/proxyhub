@@ -12,8 +12,6 @@ import (
 
 // TestCreateAirport_EmptyAbbr tests auto-generation when abbr is empty
 func TestCreateAirport_EmptyAbbr(t *testing.T) {
-	s, _ := newTestServer(t, nil)
-
 	tests := []struct {
 		name         string
 		airportName  string
@@ -42,6 +40,7 @@ func TestCreateAirport_EmptyAbbr(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			s, _ := newTestServer(t, nil)
 			reqBody, _ := json.Marshal(map[string]string{
 				"name": tt.airportName,
 				"url":  "https://example.com/sub",
@@ -157,4 +156,3 @@ func TestUpdateAirport_ClearAbbr(t *testing.T) {
 		t.Errorf("abbr = %q, want JS (auto-generated)", updated.Abbr)
 	}
 }
-

@@ -37,13 +37,15 @@ type FakePoolWriter struct {
 }
 
 type PoolUpdate struct {
+	UserID    int64
 	NodeKey   string
 	Available bool
 	Latency   int
 }
 
-func (f *FakePoolWriter) UpdateNodeTestResult(nodeKey, mode string, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool {
+func (f *FakePoolWriter) UpdateNodeTestResultForUser(userID int64, nodeKey, mode string, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool {
 	f.Updates = append(f.Updates, PoolUpdate{
+		UserID:    userID,
 		NodeKey:   nodeKey,
 		Available: available,
 		Latency:   latency,

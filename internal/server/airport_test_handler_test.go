@@ -28,7 +28,7 @@ func (noopHealthChecker) CheckAll(_ context.Context, _ []*subscription.Node) []*
 // noopPoolWriter 诊断阶段测试用:不写回节点池
 type noopPoolWriter struct{}
 
-func (noopPoolWriter) UpdateNodeTestResult(_, _ string, _ bool, _ int, _, _ float64, _, _ string) bool {
+func (noopPoolWriter) UpdateNodeTestResultForUser(_ int64, _, _ string, _ bool, _ int, _, _ float64, _, _ string) bool {
 	return false
 }
 
@@ -38,7 +38,7 @@ type fakePoolOps struct {
 	upserted []*subscription.Node
 }
 
-func (f *fakePoolOps) LoadPoolBySource(_ string) ([]*subscription.Node, error) {
+func (f *fakePoolOps) LoadPoolBySource(_ int64, _ string) ([]*subscription.Node, error) {
 	return f.nodes, nil
 }
 
@@ -84,7 +84,9 @@ func replaceAirportTestRuntime(t *testing.T, srv *Server, st *store.Store, check
 		orch,
 		airporttest.NewStoreAdapter(st),
 		airporttest.SubscriptionFetch(subscription.NewFetcher(5*time.Second, 5*time.Second)),
-		func(key string) int64 { return srv.findRunningJobID(airporttest.JobKindName, key) },
+		func(userID int64, key string) int64 {
+			return srv.findRunningJobIDForUser(userID, airporttest.JobKindName, key)
+		},
 	))
 	srv.airportTestJobs = mgr
 }
@@ -430,7 +432,7 @@ func TestAirportTestCoordinatorWiring(t *testing.T) {
 }
 
 // 安全回归:机场订阅 URL 是凭证,禁止落 jobs.params_json,禁止经任务中心 API 回显。
-// params 只携带 airport_id/name/full;URL 由 job Run 按 id 从 store 解析。
+// params 只携带属主和 airport_id/name/full;URL 由 job Run 按 id 从 store 解析。
 func TestHandleAirportTest_ParamsExcludeURL(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	release := make(chan struct{})

@@ -37,6 +37,7 @@ func newTestAggregatorWithStore(t *testing.T, st *store.Store) *Aggregator {
 	cfg := &config.Config{}
 	cfg.HealthCheck.Timeout.Latency = 200 * time.Millisecond
 	cfg.HealthCheck.Timeout.Request = 200 * time.Millisecond
+	cfg.HealthCheck.TestURL = "http://example.com/probe"
 	cfg.HealthCheck.Concurrent = 2
 	cfg.HealthCheck.LatencyThreshold = 10000
 	cfg.Filter.Deduplicate = true
@@ -214,7 +215,7 @@ func TestRunOnce_AllFailed_RefreshesHealth(t *testing.T) {
 	agg, st := newTestAggregator(t)
 
 	preset := []*subscription.Node{
-		{Name: "HK 01", Type: "trojan", Server: "1.2.3.4", Port: 443, Available: true},
+		{Name: "HK 01", Source: "坏机场", Type: "trojan", Server: "127.0.0.1", Port: closedPort(t), Available: true},
 	}
 	agg.SetNodesForUser(0, preset)
 
@@ -229,7 +230,7 @@ func TestRunOnce_AllFailed_RefreshesHealth(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("pool size = %d, want 1 preserved", len(got))
 	}
-	// 健康检查写回:LastCheck 落时间;TCP 不通(1.2.3.4 不可达)经降级逻辑置不可用
+	// 本地已关闭端口保证 TCP 阶段失败,不依赖外网是否可达。
 	if got[0].LastCheck.IsZero() {
 		t.Error("LastCheck is zero: health check did not run on retained pool")
 	}

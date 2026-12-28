@@ -2,6 +2,7 @@ package aggregator
 
 import (
 	"context"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,42 @@ func TestUpdateNodeTestResult_FailReason(t *testing.T) {
 	agg.UpdateNodeTestResult(key, "bandwidth", true, 0, 50, 10, "", "")
 	if got := agg.NodesForUser(0)[0].DetectionFailReason; got != "refused" {
 		t.Errorf("bandwidth 后 DetectionFailReason = %q, want refused(不应被改动)", got)
+	}
+}
+
+func TestCheckHealth_RealFailureReplacesOldSuccess(t *testing.T) {
+	a, _ := newTestAggregator(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	n := newKindTestNode("127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	old := time.Now().Add(-time.Hour)
+	n.Available, n.DetectionKind, n.DetectionLastCheck = true, subscription.DetectionKindReal, old
+	got := a.checkHealth(context.Background(), &runLog{}, []*subscription.Node{n})
+	if len(got) != 0 || n.Available || n.DetectionKind != subscription.DetectionKindReal || !n.DetectionLastCheck.After(old) || n.DetectionFailReason == "" {
+		t.Fatalf("real failure lost: available=%t kind=%s time=%v reason=%s", n.Available, n.DetectionKind, n.DetectionLastCheck, n.DetectionFailReason)
+	}
+}
+
+func TestCheckHealth_CancelDoesNotMarkDead(t *testing.T) {
+	a, _ := newTestAggregator(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	n := newKindTestNode("127.0.0.1", closedPort(t))
+	a.checkHealth(ctx, &runLog{}, []*subscription.Node{n})
+	if !n.Unchecked() || n.DetectionFailReason != "" || !n.LastCheck.IsZero() {
+		t.Fatal("cancelled probe was recorded as a health result")
 	}
 }
 

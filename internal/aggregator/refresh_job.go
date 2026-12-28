@@ -130,23 +130,21 @@ func (k *refreshKind) runSingle(ctx context.Context, p *RefreshJobParams) error 
 	}
 
 	// 池写串行化已由 poolops 包内 upsertMu 保证(UpsertAirportNodes 是
-	// "读全池-改本机场-写本机场分片",串行代价低);不同机场的单机场刷新拉取仍并行。
+	// "读本机场分片-合并-写本机场分片");不同机场的单机场刷新拉取仍并行。
 	// 属主归一(ownerUserID:未归属行归超管分片):分片 upsert 按 (机场名, 属主)
 	// 双重限定,两用户同名机场互不影响(issue #143 跨用户隔离)。
 	owner := k.agg.ownerUserID(airport.UserID)
-	upsertErr := func() error {
-		// 刷新完成后自动重算名称(issue #51):按属主生效设置,开启时重算 DisplayName
-		toUpsert := k.agg.standardizePoolNames(p.UserID, sub.Nodes)
-		if err := k.agg.poolOps.UpsertAirportNodes(ctx, airport.Name, owner, toUpsert); err != nil {
-			return err
-		}
-		// 内存池回填(DB 已是新状态;读失败不阻断,下轮全量刷新自愈)
-		k.agg.restoreNodePool()
-		return nil
-	}()
-	if upsertErr != nil {
-		rl.finish(store.RefreshStatusFailed, len(sub.Nodes), 0, 0, upsertErr.Error())
-		return fmt.Errorf("upsert airport nodes: %w", upsertErr)
+	toUpsert := k.agg.standardizePoolNames(owner, sub.Nodes)
+	if err := k.agg.poolOps.UpsertAirportNodes(ctx, airport.Name, owner, toUpsert); err != nil {
+		rl.finish(store.RefreshStatusFailed, len(sub.Nodes), 0, 0, err.Error())
+		return fmt.Errorf("upsert airport nodes: %w", err)
+	}
+	k.agg.refreshStartMu.Lock()
+	err = k.agg.reloadAirportNodes(owner, airport.Name, toUpsert)
+	k.agg.refreshStartMu.Unlock()
+	if err != nil {
+		rl.finish(store.RefreshStatusFailed, len(sub.Nodes), 0, 0, "已保存，但无法同步在线节点池，请重试")
+		return err
 	}
 
 	k.agg.mu.RLock()

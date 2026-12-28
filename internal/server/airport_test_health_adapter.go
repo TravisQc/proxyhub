@@ -22,10 +22,12 @@ func (a *HealthCheckAdapter) CheckAll(ctx context.Context, nodes []*subscription
 	adapted := make([]*airporttest.HealthCheckResult, len(results))
 	for i, r := range results {
 		adapted[i] = &airporttest.HealthCheckResult{
-			Node:      r.Node,
-			Available: r.Available,
-			Latency:   r.Latency,
-			Error:     r.Error,
+			Node:        r.Node,
+			Available:   r.Available,
+			Latency:     r.Latency,
+			Error:       r.Error,
+			RealChecked: r.RealChecked,
+			FailReason:  r.FailReason,
 		}
 	}
 	return adapted

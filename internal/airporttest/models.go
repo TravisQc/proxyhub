@@ -77,16 +77,18 @@ type HealthChecker interface {
 
 // HealthCheckResult represents single node health check outcome.
 type HealthCheckResult struct {
-	Node      *subscription.Node
-	Available bool
-	Latency   int
-	Error     error
+	Node        *subscription.Node
+	Available   bool
+	Latency     int
+	Error       error
+	RealChecked bool
+	FailReason  string
 }
 
-// PoolWriter abstracts node pool write operations (复用全局健康检查写回路径).
+// PoolWriter 按节点所属用户分片写回,同 NodeKey 不跨用户更新。
 // failReason/failDetail 为失败原因分类与短详情(成功时传空串清空,见 ticket 0017)。
 type PoolWriter interface {
-	UpdateNodeTestResult(nodeKey, mode string, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool
+	UpdateNodeTestResultForUser(userID int64, nodeKey, mode string, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool
 }
 
 // PoolOperations 是 poolops.Operations 的别名(单机场 upsert 口径已上移聚合层,
