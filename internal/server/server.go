@@ -889,16 +889,22 @@ func (s *Server) Handler() http.Handler {
 
 // handleStatus 返回系统是否已初始化（前端据此决定进入向导还是登录）
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	initialized, err := s.st.IsSystemInitialized()
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]any{
+	status := map[string]any{
 		"initialized": initialized,
 		"version":     s.version,
 		"build_time":  s.buildTime,
-	})
+	}
+	if !initialized {
+		// 仅用于展示向导或本地连接说明,实际提交仍由 setupCallerAllowed 独立校验。
+		status["setup_local"] = isDirectLoopback(r)
+	}
+	writeJSON(w, status)
 }
 
 // SetVersion injects the build-stamped release identity (see -ldflags -X in

@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { getStatus } from '@/api/status'
 import { appBase } from '@/utils/base'
 import { resolveRedirect } from './guard'
 
@@ -13,6 +14,15 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'Login',
+    // 未登录的首页、业务深链以及直接打开 /login 都在加载登录组件前经过这里。
+    beforeEnter: async () => {
+      try {
+        if ((await getStatus()).initialized === true) return true
+      } catch {
+        // 由向导复查状态并提供重试,不把状态查询失败当成已有账号。
+      }
+      return { name: 'Setup', replace: true }
+    },
     component: () => import('@/views/Login.vue'),
     meta: { skipAuth: true }
   },

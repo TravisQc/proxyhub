@@ -18,9 +18,9 @@ vi.mock('element-plus', () => ({
   ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }
 }))
 
-const routerPush = vi.fn()
+const routerReplace = vi.fn()
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: routerPush })
+  useRouter: () => ({ replace: routerReplace })
 }))
 
 // AuthShell is a pure shell (background/card/brand); the tests care about
@@ -86,8 +86,8 @@ const mountView = () =>
 const reachSecurityStep = async (wrapper: ReturnType<typeof mountView>) => {
   const inputs = wrapper.findAll('.el-input-stub')
   await inputs[0].setValue('alice')
-  await inputs[1].setValue('secret-pass')
-  await inputs[2].setValue('secret-pass')
+  await inputs[1].setValue('example-pass-123')
+  await inputs[2].setValue('example-pass-123')
   await wrapper.find('.el-button-stub').trigger('click')
   await flushPromises()
 }
@@ -104,7 +104,7 @@ describe('Setup 初始化守卫', () => {
     await flushPromises()
 
     expect(vi.mocked(ElMessage.warning)).toHaveBeenCalledWith('系统已初始化')
-    expect(routerPush).toHaveBeenCalledWith('/login')
+    expect(routerReplace).toHaveBeenCalledWith('/login')
   })
 
   it('未初始化时停留在向导页，不跳转', async () => {
@@ -113,13 +113,53 @@ describe('Setup 初始化守卫', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    expect(routerPush).not.toHaveBeenCalled()
+    expect(routerReplace).not.toHaveBeenCalled()
     expect(wrapper.findAll('.el-input-stub')).toHaveLength(3)
   })
 
-  it('提交遇 400 显示「系统已初始化」而非「初始化失败」', async () => {
+  it('远程连接展示 SSH 引导，不要求在公网输入密码', async () => {
+    vi.mocked(getStatus).mockResolvedValue({ initialized: false, setup_local: false })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('ssh -N -L 18080:127.0.0.1:')
+    expect(wrapper.text()).toContain('http://127.0.0.1:18080/setup')
+    expect(wrapper.findAll('input')).toHaveLength(0)
+    expect(client.post).not.toHaveBeenCalled()
+  })
+
+  it('状态不可用时显示重试，不显示账号输入框', async () => {
+    vi.mocked(getStatus)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ initialized: false, setup_local: true })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新检查')
+    expect(wrapper.findAll('input')).toHaveLength(0)
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('input')).toHaveLength(3)
+  })
+
+  it('11 位密码在第一步就拦截', async () => {
     vi.mocked(getStatus).mockResolvedValue({ initialized: false })
-    vi.mocked(client.post).mockRejectedValue({ response: { status: 400 } })
+    const wrapper = mountView()
+    await flushPromises()
+    const inputs = wrapper.findAll('input')
+    await inputs[0].setValue('alice')
+    await inputs[1].setValue('12345678901')
+    await inputs[2].setValue('12345678901')
+    await wrapper.get('button').trigger('click')
+    expect(ElMessage.error).toHaveBeenCalledWith('密码至少 12 位')
+    expect(client.post).not.toHaveBeenCalled()
+  })
+
+  it('已有其他窗口完成初始化时，复查状态后进入登录页', async () => {
+    vi.mocked(getStatus)
+      .mockResolvedValueOnce({ initialized: false })
+      .mockResolvedValue({ initialized: true })
+    vi.mocked(client.post).mockRejectedValue({
+      response: { status: 400, data: 'system already initialized\n' }
+    })
 
     const wrapper = mountView()
     await flushPromises()
@@ -131,9 +171,35 @@ describe('Setup 初始化守卫', () => {
     await flushPromises()
 
     expect(vi.mocked(client.post)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(ElMessage.error)).toHaveBeenCalledWith('系统已初始化')
-    expect(vi.mocked(ElMessage.error)).not.toHaveBeenCalledWith('初始化失败')
-    expect(routerPush).not.toHaveBeenCalled()
+    expect(ElMessage.warning).toHaveBeenCalledWith('系统已初始化')
+    expect(routerReplace).toHaveBeenCalledWith('/login')
+  })
+
+  it('保留用户名不能被误报为已经初始化', async () => {
+    vi.mocked(getStatus).mockResolvedValue({ initialized: false })
+    vi.mocked(client.post).mockRejectedValue({
+      response: { status: 400, data: 'this username is reserved and cannot be used' }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await reachSecurityStep(wrapper)
+    await wrapper.findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(ElMessage.error).toHaveBeenCalledWith('这是保留用户名，请换一个用户名')
+    expect(wrapper.findAll('input')).toHaveLength(3)
+    expect(routerReplace).not.toHaveBeenCalled()
+  })
+
+  it('初始化被拒绝时显示安全连接方法', async () => {
+    vi.mocked(getStatus).mockResolvedValue({ initialized: false })
+    vi.mocked(client.post).mockRejectedValue({ response: { status: 403 } })
+    const wrapper = mountView()
+    await flushPromises()
+    await reachSecurityStep(wrapper)
+    await wrapper.findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('SSH')
+    expect(routerReplace).not.toHaveBeenCalled()
   })
 
   it('非 400 失败保留通用文案「初始化失败」', async () => {

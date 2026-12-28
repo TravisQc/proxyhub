@@ -35,6 +35,15 @@ check_status() {
   curl -fsS --noproxy '*' --retry 12 --retry-delay 1 --retry-connrefused --max-time 5 "$url/api/status" |
     python3 -c 'import json,sys; assert json.load(sys.stdin)["initialized"] == (sys.argv[1]=="true")' "$1"
 }
+check_page() {
+  # 不只检查首页 HTTP 200。用真实浏览器执行内嵌 SPA,确认路由选中了正确的表单。
+  [[ ${GITHUB_ACTIONS:-} == true ]] || return 0
+  timeout 30 google-chrome --headless --disable-background-networking --no-first-run \
+    --user-data-dir="$root/browser" --virtual-time-budget=5000 --dump-dom "$url$1" \
+    >"$root/page.html" 2>"$root/browser.log" || { tail -n 10 "$root/browser.log" >&2; return 1; }
+  grep -Fq "autocomplete=\"$2\"" "$root/page.html" || { echo "unexpected form at $1" >&2; return 1; }
+  echo "Browser $1: $2 form passed"
+}
 start() {
   "$bin" --port "$port" >"$root/log" 2>&1 &
   pid=$!
@@ -51,9 +60,13 @@ grep -q '数据库已被其他 ProxyHub 实例使用' "$root/duplicate.log"
 check_status false
 curl -fsS --noproxy '*' "$url/" >"$root/index.html"
 grep -q '/assets/' "$root/index.html"
+check_page / new-password
+check_page /login new-password
 printf '{"username":"smokeuser","password":"%s"}' "$(openssl rand -hex 24)" |
   curl -fsS --noproxy '*' -H 'Content-Type: application/json' --data-binary @- "$url/api/setup" >/dev/null
 check_status true
+check_page / current-password
+check_page /setup current-password
 snapshot=$("$bin" backup)
 [[ -s $snapshot && $(stat -c %a "$snapshot") == 600 ]]
 stop

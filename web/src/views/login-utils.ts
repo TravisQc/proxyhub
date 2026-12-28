@@ -46,7 +46,7 @@ export function loginErrorMessage(err: unknown): string {
   }
   if (status === 403) {
     if (text.includes('disabled')) return '账号已被禁用，请联系管理员'
-    if (text.includes('too many')) return '失败次数过多，该 IP 已被临时封禁，请稍后重试'
+    if (text.includes('too many')) return '该 IP 已被临时封禁，请稍后使用初始化时创建的账号登录'
   }
   if (status === 429) return '请求过于频繁，请稍后重试'
   return text || '登录失败，请稍后重试'

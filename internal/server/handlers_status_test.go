@@ -64,3 +64,32 @@ func TestHandleStatusWithoutVersionInjection(t *testing.T) {
 		t.Errorf("build_time = %q, want empty when not injected", body.BuildTime)
 	}
 }
+
+func TestStatusFirstRunAccess(t *testing.T) {
+	srv, _ := newTestServer(t, nil)
+	h := srv.Handler()
+	for _, tc := range []struct {
+		peer, forwarded string
+		local           bool
+	}{
+		{"127.0.0.1:1234", "", true},
+		{"203.0.113.1:1234", "", false},
+		{"127.0.0.1:1234", "203.0.113.1", false},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		r.RemoteAddr = tc.peer
+		r.Header.Set("X-Forwarded-For", tc.forwarded)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var body struct {
+			Initialized bool  `json:"initialized"`
+			Local       *bool `json:"setup_local"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Initialized || body.Local == nil || *body.Local != tc.local {
+			t.Fatalf("peer=%s forwarded=%q: unexpected status %s", tc.peer, tc.forwarded, w.Body.String())
+		}
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Error("setup status must not be cached across clients or initialization")
+		}
+	}
+}
