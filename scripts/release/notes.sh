@@ -74,6 +74,8 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/${repo}@main/install.sh)
 
 ### 直接下载
 
+Linux 可单独下载 [proxyhub-linux-amd64](https://github.com/${repo}/releases/download/${tag}/proxyhub-linux-amd64) 或 [proxyhub-linux-arm64](https://github.com/${repo}/releases/download/${tag}/proxyhub-linux-arm64)，无需解压。先按下文校验，再执行 \`chmod +x proxyhub-linux-amd64\` 和 \`./proxyhub-linux-amd64\`（ARM64 请替换文件名）。
+
 发布包命名 \`proxyhub_${version}_<os>_<arch>.tar.gz\`，含可执行文件与示例配置。解包后 \`./proxyhub\` 启动，访问 \`http://localhost:8080\` 完成初始化向导。制品版本可用 \`./proxyhub version\` 核对。
 
 ### Docker（开发/测试）
@@ -84,14 +86,14 @@ docker run -d -p 127.0.0.1:8080:8080 -v ./data:/data --name proxyhub ghcr.io/${r
 
 ## 校验
 
-发布资产含 \`SHA256SUMS.minisig\`（发布方 minisign 签名）——verify.sh 会用内嵌公钥自动验签，失败即拒绝信任制品：
+请将 \`SHA256SUMS\` 和 \`SHA256SUMS.minisig\` 与所选制品放在同一目录。使用可信源码中的 \`verify.sh\` 校验签名和完整性（以下以 Linux amd64 为例）：
 
 \`\`\`bash
-# 校验制品签名（minisign）与完整性（SHA256）
-bash scripts/release/verify.sh <下载目录>
+# 单个文件传文件路径；下载全部制品时可传目录路径
+REQUIRE_SIGNATURE=1 bash scripts/release/verify.sh ./proxyhub-linux-amd64
 
 # 校验构建溯源（SLSA provenance）
-gh attestation verify proxyhub_${version}_linux_amd64.tar.gz --repo ${repo}
+gh attestation verify proxyhub-linux-amd64 --repo ${repo}
 \`\`\`
 
 ## 变更记录

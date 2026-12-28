@@ -63,10 +63,16 @@ func releaseFiles(root string) ([]releaseFile, error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("input %s is not a regular file", entry.Name())
 		}
+		// Match stage_target even on Windows, where Mode().Perm() reports
+		// 0666 for executables as well as documentation.
+		mode := os.FileMode(0o644)
+		if entry.Name() == "proxyhub" || entry.Name() == "proxyhub.exe" {
+			mode = 0o755
+		}
 		files = append(files, releaseFile{
 			name: entry.Name(),
 			path: filepath.Join(root, entry.Name()),
-			mode: info.Mode().Perm(),
+			mode: mode,
 			size: info.Size(),
 		})
 	}
