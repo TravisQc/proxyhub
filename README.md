@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="https://github.com/taliove/proxyhub/releases"><img src="https://img.shields.io/github/v/release/taliove/proxyhub?include_prereleases" alt="GitHub Release" /></a>
+  <a href="https://github.com/TravisQc/proxyhub/releases"><img src="https://img.shields.io/github/v/release/TravisQc/proxyhub?include_prereleases" alt="GitHub Release" /></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go" alt="Go Version" /></a>
   <a href="https://vuejs.org/"><img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js" alt="Vue Version" /></a>
 </p>
@@ -52,29 +52,28 @@ ProxyHub 是一个自托管的代理订阅聚合系统。它定时从多个上�
 
 ## 快速开始
 
-### 1. 下载并解包
+### 1. 选择 Linux 单文件
 
-发布包命名格式为 `proxyhub_<版本>_<系统>_<架构>.tar.gz`，内含可执行文件与示例配置。以 Linux x86_64 为例（其他平台见 [Releases](https://github.com/taliove/proxyhub/releases)）：
+运行 `uname -m`，在[本仓库的 Releases](https://github.com/TravisQc/proxyhub/releases) 选择对应文件：`x86_64` 用 `proxyhub-linux-amd64`，`aarch64` 用 `proxyhub-linux-arm64`。没有正式发布时，可从 [CI](https://github.com/TravisQc/proxyhub/actions/workflows/ci.yml) 下载对应提交的测试包。校验与升级见 [Linux 单文件部署](docs/DEPLOY.md#linux-单文件部署)。
 
 ```bash
-# 解析最新版本号(经 releases API,稳定版/预发布都适用)
-VERSION=$(curl -fsSL https://api.github.com/repos/taliove/proxyhub/releases | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1)
-curl -fsSLO "https://github.com/taliove/proxyhub/releases/download/v${VERSION}/proxyhub_${VERSION}_linux_amd64.tar.gz"
-tar -xzf "proxyhub_${VERSION}_linux_amd64.tar.gz"
+# 首次部署示例：从下载目录复制校验过的程序，ARM64 请替换文件名
+install -d -m 700 "$HOME/proxyhub"
+install -m 755 proxyhub-linux-amd64 "$HOME/proxyhub/proxyhub"
+cd "$HOME/proxyhub"
 ```
-
-解包后可用 `./proxyhub version` 核对制品版本。
 
 ### 2. 启动服务
 
 ```bash
-cp config.example.yaml config.yaml   # 默认配置即可使用,后续在 Web 界面配置
 ./proxyhub
 ```
 
+无需提前创建配置文件。首次运行在程序旁生成 `var/config.yaml` 和 `var/data/data.db`，默认只听 `127.0.0.1:8080`。也可执行 `./proxyhub --data-dir "$HOME/.local/share/proxyhub" --port 8888`。日常使用建议把程序放在固定的可写目录，不要放在临时目录或构建输出目录。
+
 ### 3. 打开浏览器完成初始化
 
-访问 `http://localhost:8080`，按向导完成：
+访问 `http://127.0.0.1:8080`。远程服务器先在自己电脑上运行 `ssh -N -L 18080:127.0.0.1:8080 user@server`，再访问 `http://127.0.0.1:18080`。按向导完成：
 
 1. 设置管理员账户
 2. 配置安全策略(IP2Ban)
@@ -90,7 +89,9 @@ cp config.example.yaml config.yaml   # 默认配置即可使用,后续在 Web �
 
 ## 生产部署
 
-一键安装器自动配置 systemd 服务、Caddy HTTPS 反向代理和运维工具：
+个人自用可用 `./proxyhub service install` 和 `./proxyhub service start` 托管到当前用户的 systemd。先停止前台实例，不要同时运行两个进程。`./proxyhub backup` 可在运行中生成本地数据库快照。
+
+以下为上游的系统级一键安装方案，会安装上游版本，不等于本仓库的 Linux 单文件版本。安装器自动配置 systemd 服务、Caddy HTTPS 反向代理和运维工具：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/taliove/proxyhub/main/install.sh)
