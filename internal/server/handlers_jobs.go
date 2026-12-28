@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -106,7 +107,7 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 目标分片:普通用户只能取消自己名下的 running 任务(闸门校验);
-	// 超管未 impersonate 时按 running 行的实际属主定位(自己分片/全局分片/他用户分片皆可)。
+	// 超管未 impersonate 时按 running 行的实际属主定位;请求不带任务 ID,跨分片重名时拒绝猜测。
 	uid := viewScopeUserID(scope)
 	owner := uid
 	if uid > 0 {
@@ -123,6 +124,10 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var err error
 		owner, err = s.st.Jobs().FindRunningOwner(kind, key)
+		if errors.Is(err, jobs.ErrAmbiguousOwner) {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "ambiguous job owner"})
+			return
+		}
 		if err != nil {
 			s.logger.Error("find running job owner failed", "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -141,23 +146,23 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		}
 	case "batch_exam":
 		if s.batchExamJobs != nil {
-			cancelled = s.batchExamJobs.Cancel(key)
+			cancelled = s.batchExamJobs.CancelFor(owner, key)
 		}
 	case "batch_stability":
 		if s.batchStabilityJobs != nil {
-			cancelled = s.batchStabilityJobs.Cancel(key)
+			cancelled = s.batchStabilityJobs.CancelFor(owner, key)
 		}
 	case "batch_speedtest":
 		if s.speedtestJobs != nil {
-			cancelled = s.speedtestJobs.Cancel(key)
+			cancelled = s.speedtestJobs.CancelFor(owner, key)
 		}
 	case "exam":
 		if s.examJobs != nil {
-			cancelled = s.examJobs.Cancel(key)
+			cancelled = s.examJobs.CancelFor(owner, key)
 		}
 	case "exam_stability":
 		if s.stabilityExamJobs != nil {
-			cancelled = s.stabilityExamJobs.Cancel(key)
+			cancelled = s.stabilityExamJobs.CancelFor(owner, key)
 		}
 	case "refresh":
 		// 按属主分片取消(ticket 07):owner 已由闸门/属主查询定位

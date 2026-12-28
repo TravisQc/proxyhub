@@ -34,8 +34,8 @@ func TestBatchStabilityKind_Name(t *testing.T) {
 
 func TestBatchStabilityKind_Resumable(t *testing.T) {
 	k := &batchStabilityKind{}
-	if !k.Resumable() {
-		t.Error("Resumable() = false, want true")
+	if k.Resumable() {
+		t.Error("Resumable() = true, want false")
 	}
 }
 

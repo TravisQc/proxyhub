@@ -34,9 +34,8 @@ type batchSpeedtestParams struct {
 // SpeedtestRunner 基准下行测量器(批量档:仅下行,控成本;签名与 Detector.TestBaselineDown 一致)。
 type SpeedtestRunner func(ctx context.Context, node *subscription.Node) TestResult
 
-// batchSpeedtestKind 批量快速测速 kind:逐节点测基准下行,串行,游标续跑,每节点写回。
-// 契约照 batchExamKind 抄:游标 = 已完成节点数计数、CancelEvent 补终止帧、Resumable、
-// 全局单例 key(见 BatchSpeedtestJobManager.Start)。
+// batchSpeedtestKind 批量快速测速 kind:逐节点串行测基准下行,每节点写回并记录进度。
+// 含凭证的活节点仅在内存中,重启后不能仅凭节点 key 和游标续跑。
 type batchSpeedtestKind struct {
 	run        SpeedtestRunner
 	onComplete func(userID int64, node *subscription.Node, result TestResult) // 写回 node_health + 内存池
@@ -45,7 +44,7 @@ type batchSpeedtestKind struct {
 }
 
 func (k *batchSpeedtestKind) Name() string    { return "batch_speedtest" }
-func (k *batchSpeedtestKind) Resumable() bool { return true }
+func (k *batchSpeedtestKind) Resumable() bool { return false }
 
 // CancelEvent 取消时补发的终止事件。
 func (k *batchSpeedtestKind) CancelEvent() (json.RawMessage, bool) {
@@ -59,7 +58,7 @@ func (k *batchSpeedtestKind) CancelEvent() (json.RawMessage, bool) {
 	return b, true
 }
 
-// Run 批量快速测速主循环:解析参数 -> 从游标续跑 -> 逐节点串行测基准下行 -> 每节点写回 + 推进度。
+// Run 批量快速测速主循环:解析参数 -> 逐节点串行测基准下行 -> 每节点写回 + 推进度。
 func (k *batchSpeedtestKind) Run(ctx context.Context, params json.RawMessage, cursor string, emit func(json.RawMessage), progress func(string)) error {
 	var p batchSpeedtestParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -69,7 +68,7 @@ func (k *batchSpeedtestKind) Run(ctx context.Context, params json.RawMessage, cu
 	total := len(p.NodeKeys)
 	startIdx := 0
 
-	// 游标续跑:cursor 是已完成节点数的字符串表示
+	// cursor 表示已完成节点数,仅在活节点仍在内存中时可用作起点。
 	if cursor != "" {
 		completed, err := strconv.Atoi(cursor)
 		if err == nil && completed >= 0 && completed < total {
@@ -251,7 +250,7 @@ func (m *BatchSpeedtestJobManager) CancelFor(userID int64, key string) bool {
 	return m.mgr.CancelFor(userID, m.kind.Name(), key)
 }
 
-// RecoverInterrupted 重启恢复:批量快速测速可续跑,从游标续跑。
+// RecoverInterrupted 将重启前仍在运行的批量快速测速标记为 interrupted,保留已有进度和测速结果。
 func (m *BatchSpeedtestJobManager) RecoverInterrupted() error {
 	return m.mgr.RecoverOwn()
 }

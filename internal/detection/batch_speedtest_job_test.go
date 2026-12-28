@@ -31,11 +31,11 @@ func TestBatchSpeedtestKind_Name(t *testing.T) {
 	}
 }
 
-// TestBatchSpeedtestKind_Resumable verifies batch speedtest is resumable.
+// 游标不能还原内存里的测速节点。
 func TestBatchSpeedtestKind_Resumable(t *testing.T) {
 	k := &batchSpeedtestKind{}
-	if !k.Resumable() {
-		t.Error("Resumable() = false, want true")
+	if k.Resumable() {
+		t.Error("Resumable() = true, want false")
 	}
 }
 
