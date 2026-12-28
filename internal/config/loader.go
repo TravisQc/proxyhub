@@ -30,6 +30,17 @@ func Load(path string) (*Config, error) {
 	}
 
 	applyDefaults(&cfg)
+	if cfg.Storage.RelativeToConfig && !filepath.IsAbs(cfg.Storage.Path) {
+		cfg.Storage.Path = filepath.Join(filepath.Dir(path), cfg.Storage.Path)
+	}
+	if cfg.Backup.Keep == 0 {
+		cfg.Backup.Keep = 7
+	}
+	if cfg.Backup.Dir == "" {
+		cfg.Backup.Dir = filepath.Join(filepath.Dir(cfg.Storage.Path), "backup")
+	} else if !filepath.IsAbs(cfg.Backup.Dir) {
+		cfg.Backup.Dir = filepath.Join(filepath.Dir(path), cfg.Backup.Dir)
+	}
 	return &cfg, nil
 }
 
@@ -64,6 +75,9 @@ func applyDefaults(cfg *Config) {
 }
 
 func validate(cfg *Config) error {
+	if cfg.Backup.Keep < 0 || cfg.Backup.Keep > 365 {
+		return fmt.Errorf("backup.keep must be between 1 and 365 (0 uses the default)")
+	}
 	if cfg.Server.Port <= 0 || cfg.Server.Port > 65535 {
 		return fmt.Errorf("invalid port: %d", cfg.Server.Port)
 	}

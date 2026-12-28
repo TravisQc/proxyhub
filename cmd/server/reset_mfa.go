@@ -41,10 +41,14 @@ type mfaStore interface {
 // the MFA enrollment of the requested account. Confirmation output goes to out.
 func runResetMFA(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("reset-mfa", flag.ContinueOnError)
-	configPath := fs.String("config", "config.yaml", "path to the config file")
+	var opts config.RuntimeOptions
+	opts.Bind(fs, false)
 	username := fs.String("username", "", "username whose MFA enrollment is cleared (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("reset-mfa: unexpected positional arguments")
 	}
 
 	name := strings.TrimSpace(*username)
@@ -52,7 +56,7 @@ func runResetMFA(args []string, out io.Writer) error {
 		return errors.New("missing --username: specify the account whose MFA should be reset")
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := opts.Load(false)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
