@@ -8,13 +8,13 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
 
 	"github.com/taliove/proxyhub/internal/detection"
-	"github.com/taliove/proxyhub/internal/subscription"
 )
 
 // loopbackIface 回环网卡名(回环目标跳过绑定,仅为满足拨号器构造的显式网卡要求)。
@@ -29,7 +29,13 @@ func loopbackIface() string {
 // 返回 DoH URL(IP 字面量 host,满足拨号器的字面量约束)。
 func dohFixture(t *testing.T) string {
 	t.Helper()
+	return countingDoHFixture(t, new(atomic.Int32))
+}
+
+func countingDoHFixture(t *testing.T, calls *atomic.Int32) string {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read doh query: %v", err)
@@ -86,19 +92,19 @@ func tcpListener(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// TestCheck_DirectEgressEnabled 开关开:健康检查两段(延迟测速 + 真实请求占位)
+// TestCheck_DirectEgressEnabled 开关开:健康检查两段(延迟测速 + 真实代理请求)
 // 均经直连拨号器,节点域名 example.com 由自带 DoH(mock)解析为 127.0.0.1,
 // 不经过系统 resolver(TUN 下不对假 IP 假通)。
 func TestCheck_DirectEgressEnabled(t *testing.T) {
 	dohURL := dohFixture(t)
-	port := tcpListener(t)
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
+	node.Server = "example.com"
 
-	checker := NewChecker(3*time.Second, 3*time.Second, "https://example.com", 2)
+	checker := NewChecker(3*time.Second, 3*time.Second, probeURL, 2)
 	checker.SetDirectEgressConfigProvider(func() detection.DirectEgressConfig {
 		return detection.DirectEgressConfig{Enabled: true, DoHURL: dohURL, Interface: loopbackIface()}
 	})
 
-	node := &subscription.Node{Name: "n", Server: "example.com", Port: port}
 	result := checker.Check(context.Background(), node)
 	if !result.Available {
 		t.Fatalf("Available = false, want true (error: %v)", result.Error)
@@ -111,14 +117,13 @@ func TestCheck_DirectEgressEnabled(t *testing.T) {
 // TestCheck_DirectEgressDisabled 开关关:健康检查恢复系统拨号(现状行为),
 // 不构造直连拨号器(配置中的坏 DoH/网卡不应生效),IP 字面量节点照常连通。
 func TestCheck_DirectEgressDisabled(t *testing.T) {
-	port := tcpListener(t)
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
 
-	checker := NewChecker(3*time.Second, 3*time.Second, "https://example.com", 2)
+	checker := NewChecker(3*time.Second, 3*time.Second, probeURL, 2)
 	checker.SetDirectEgressConfigProvider(func() detection.DirectEgressConfig {
 		return detection.DirectEgressConfig{Enabled: false, DoHURL: "http://127.0.0.1:1/dns-query", Interface: "noexist0"}
 	})
 
-	node := &subscription.Node{Name: "n", Server: "127.0.0.1", Port: port}
 	result := checker.Check(context.Background(), node)
 	if !result.Available {
 		t.Fatalf("Available = false with disabled direct egress, want true (error: %v)", result.Error)
@@ -127,10 +132,9 @@ func TestCheck_DirectEgressDisabled(t *testing.T) {
 
 // TestCheck_NoProvider 未注入 provider:保持系统拨号(测试/装配缺省路径)。
 func TestCheck_NoProvider(t *testing.T) {
-	port := tcpListener(t)
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
 
-	checker := NewChecker(3*time.Second, 3*time.Second, "https://example.com", 2)
-	node := &subscription.Node{Name: "n", Server: "127.0.0.1", Port: port}
+	checker := NewChecker(3*time.Second, 3*time.Second, probeURL, 2)
 	result := checker.Check(context.Background(), node)
 	if !result.Available {
 		t.Fatalf("Available = false without provider, want true (error: %v)", result.Error)
@@ -138,18 +142,18 @@ func TestCheck_NoProvider(t *testing.T) {
 }
 
 // TestCheck_DirectEgressBadInterface 网卡不存在时按平台语义分流:
-// 严格平台(macOS)报错原样上抛到 Result.Error,节点判不可用,绝不静默退化
+// 严格平台(macOS)在 Result.Error 保留直连失败标记,节点判不可用,绝不静默退化
 // 为系统拨号假性可用;尽力平台(Linux/其他)降级为仅 DoH,检查照常通过。
 func TestCheck_DirectEgressBadInterface(t *testing.T) {
 	dohURL := dohFixture(t)
-	port := tcpListener(t)
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
+	node.Server = "example.com"
 
-	checker := NewChecker(3*time.Second, 3*time.Second, "https://example.com", 2)
+	checker := NewChecker(3*time.Second, 3*time.Second, probeURL, 2)
 	checker.SetDirectEgressConfigProvider(func() detection.DirectEgressConfig {
 		return detection.DirectEgressConfig{Enabled: true, DoHURL: dohURL, Interface: "noexist0"}
 	})
 
-	node := &subscription.Node{Name: "n", Server: "example.com", Port: port}
 	result := checker.Check(context.Background(), node)
 	if !detection.BindStrictPlatform() {
 		if !result.Available {
@@ -171,56 +175,61 @@ func TestCheck_DirectEgressBadInterface(t *testing.T) {
 	}
 }
 
+func TestCheck_DirectEgressErrorRedacted(t *testing.T) {
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
+	checker := NewChecker(time.Second, time.Second, probeURL, 1)
+	checker.SetDirectEgressConfigProvider(func() detection.DirectEgressConfig {
+		return detection.DirectEgressConfig{Enabled: true, DoHURL: "http://127.0.0.1:invalid/dns-query?test=fixture", Interface: loopbackIface()}
+	})
+	r := checker.Check(context.Background(), node)
+	if r.Available || r.RealChecked || r.Error == nil || !strings.Contains(r.Error.Error(), "direct egress") || strings.Contains(r.Error.Error(), "fixture") {
+		t.Error("invalid DoH configuration should fail the TCP check without exposing the URL")
+	}
+}
+
 // TestCheck_DirectEgressConfigHotRead provider 每次检查实时读取:
 // 运行中从关切到开,无需重建 checker 即生效(settings 热改语义)。
 func TestCheck_DirectEgressConfigHotRead(t *testing.T) {
 	dohURL := dohFixture(t)
-	port := tcpListener(t)
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
 
 	enabled := false
-	checker := NewChecker(3*time.Second, 3*time.Second, "https://example.com", 2)
+	checker := NewChecker(3*time.Second, 3*time.Second, probeURL, 2)
 	checker.SetDirectEgressConfigProvider(func() detection.DirectEgressConfig {
 		return detection.DirectEgressConfig{Enabled: enabled, DoHURL: dohURL, Interface: loopbackIface()}
 	})
 
-	// 关:example.com 走系统 resolver,通常解析不到 127.0.0.1 -> 不可用;
-	// 不依赖该行为(系统 DNS 环境相关),只验切换后直连分支生效。
+	// 关时用 IP 字面量,避免系统解析触网;开时改用 mock DoH 解析的域名。
+	if r := checker.Check(context.Background(), node); !r.Available {
+		t.Fatalf("before hot enable: %v", r.Error)
+	}
 	enabled = true
-	node := &subscription.Node{Name: "n", Server: "example.com", Port: port}
+	node.Server = "example.com"
 	result := checker.Check(context.Background(), node)
 	if !result.Available {
 		t.Fatalf("Available = false after hot enable, want true (error: %v)", result.Error)
 	}
 }
 
-// TestCheckerDirectDialer_Memoized 拨号器按配置记忆化:配置相同复用同一实例
-// (DoH 缓存跨节点命中、TLS 连接复用),配置变才重建。
+// 以 DoH 请求次数验证两阶段及多次检查共享拨号缓存,配置变才重建。
 func TestCheckerDirectDialer_Memoized(t *testing.T) {
-	dohURL1 := dohFixture(t)
-	dohURL2 := dohFixture(t)
+	var first, second atomic.Int32
+	dohURL1 := countingDoHFixture(t, &first)
+	dohURL2 := countingDoHFixture(t, &second)
 	current := detection.DirectEgressConfig{Enabled: true, DoHURL: dohURL1, Interface: loopbackIface()}
 
-	checker := NewChecker(3*time.Second, 3*time.Second, "https://example.com", 2)
+	node, _ := probeProxy(t, http.StatusNoContent, nil)
+	node.Server = "example.com"
+	checker := NewChecker(3*time.Second, 3*time.Second, probeURL, 2)
 	checker.SetDirectEgressConfigProvider(func() detection.DirectEgressConfig { return current })
 
-	d1, err := checker.directDialer()
-	if err != nil {
-		t.Fatalf("directDialer() error = %v", err)
+	for _, url := range []string{dohURL1, dohURL1, dohURL2} {
+		current.DoHURL = url
+		if r := checker.Check(context.Background(), node); !r.Available {
+			t.Fatalf("check: %v", r.Error)
+		}
 	}
-	d2, err := checker.directDialer()
-	if err != nil {
-		t.Fatalf("directDialer() error = %v", err)
-	}
-	if d1 != d2 {
-		t.Error("directDialer() with unchanged config returned different instances, want reuse")
-	}
-
-	current = detection.DirectEgressConfig{Enabled: true, DoHURL: dohURL2, Interface: loopbackIface()}
-	d3, err := checker.directDialer()
-	if err != nil {
-		t.Fatalf("directDialer() after config change error = %v", err)
-	}
-	if d3 == d1 {
-		t.Error("directDialer() after config change returned old instance, want rebuild")
+	if first.Load() != 1 || second.Load() != 1 {
+		t.Errorf("DoH calls: %d, %d; want 1 each", first.Load(), second.Load())
 	}
 }

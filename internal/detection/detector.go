@@ -3,8 +3,10 @@ package detection
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -441,4 +443,60 @@ func (d *Detector) testReal(ctx context.Context, node *subscription.Node) TestRe
 		}
 	}
 	return tr
+}
+
+// healthProbeNode 不信任订阅携带的证书校验策略。SS 插件的 TLS 选项独立于节点,
+// 只保留已支持的传输参数,不修改用于订阅下发的原节点。
+func healthProbeNode(node *subscription.Node) *subscription.Node {
+	secure := *node
+	secure.Insecure = false
+	if secure.Plugin == "v2ray-plugin" {
+		var transport []string
+		for option := range strings.SplitSeq(secure.PluginOpts, ";") {
+			key, _, _ := strings.Cut(option, "=")
+			switch strings.ToLower(key) {
+			case "mode", "host", "path", "tls", "mux", "v2ray-http-upgrade", "v2ray-http-upgrade-fast-open":
+				transport = append(transport, option)
+			}
+		}
+		secure.PluginOpts = strings.Join(transport, ";")
+	}
+	return &secure
+}
+
+// TestHealthTarget 仅执行健康检查第二阶段。调用方已做 quick,不再 TCP 快筛。
+// 与固定要求 204 的即时 real 不同,用户配置的普通网页允许 2xx/3xx。
+func (d *Detector) TestHealthTarget(ctx context.Context, node *subscription.Node, testURL string) TestResult {
+	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
+	defer cancel()
+	adapter, err := d.newProxyAdapter(healthProbeNode(node))
+	if err != nil {
+		return TestResult{Mode: "real", FailReason: FailReasonProtocol, Error: "create proxy adapter failed"}
+	}
+	defer adapter.proxy.Close()
+
+	start := time.Now()
+	resp, err := d.requestViaProxy(ctx, adapter, Target{
+		URL: testURL, Method: http.MethodGet,
+		Headers: map[string]string{"Connection": "close"}, // 单次探测,不保留空闲连接
+	})
+	// 底层错误可能包含 URL 查询串、代理凭证等,只透出分类和 HTTP 状态。
+	if err != nil {
+		reason := ClassifyFailure(err)
+		return TestResult{Mode: "real", FailReason: reason, Error: "request failed: " + reason}
+	}
+	defer resp.Body.Close()
+	r := TestResult{Mode: "real", Latency: max(1, int(time.Since(start).Milliseconds()))}
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		r.FailReason = FailReasonProtocol
+		r.Error = fmt.Sprintf("unexpected status %d", resp.StatusCode)
+		return r
+	}
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1024)); err != nil {
+		r.FailReason = ClassifyFailure(err)
+		r.Error = "read body: " + r.FailReason
+		return r
+	}
+	r.Available = true
+	return r
 }

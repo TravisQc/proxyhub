@@ -11,9 +11,9 @@ const SourceSelfHosted = "self-hosted"
 // 可用性判定来源(见 ticket 0016):当前 Available 值由哪类检测最近一次写下。
 // 持久化在 nodes.detection_kind 列,随 MergePool carry-forward 跨刷新保留。
 const (
-	// DetectionKindHealth 仅健康检查(TCP 快检):聚合健康检查、quick 即时测试、机场测试抽样检活。
+	// DetectionKindHealth 仅 TCP 快检:quick 即时测试或两阶段健康检查未通过 TCP 阶段。
 	DetectionKindHealth = "health"
-	// DetectionKindReal 真实代理检测(real 即时测试:构 mihomo adapter 经代理请求)。
+	// DetectionKindReal 真实代理检测:real 即时测试或健康检查已进入代理请求阶段。
 	DetectionKindReal = "real"
 )
 
