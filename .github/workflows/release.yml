@@ -120,8 +120,12 @@ jobs:
       - name: Package release matrix
         run: bash scripts/release/package.sh
 
-      - name: Verify tarballs against SHA256SUMS
-        run: bash scripts/release/verify.sh dist/release
+      - name: Verify tarballs and Linux executables against SHA256SUMS
+        run: |
+          set -Eeuo pipefail
+          test -x dist/release/proxyhub-linux-amd64
+          test -x dist/release/proxyhub-linux-arm64
+          bash scripts/release/verify.sh dist/release
 
       - name: Install minisign
         run: sudo apt-get update && sudo apt-get install -y minisign
@@ -152,12 +156,17 @@ jobs:
       # Round-trip through the same verifier installers use: catches a
       # mismatched embedded public key / secret pair before anything uploads.
       - name: Verify signature with the embedded public key
+        env:
+          REQUIRE_SIGNATURE: '1'
         run: bash scripts/release/verify.sh dist/release
 
-      - name: Attest build provenance of tarballs
+      - name: Attest build provenance of tarballs and Linux executables
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/release/*.tar.gz
+          subject-path: |
+            dist/release/*.tar.gz
+            dist/release/proxyhub-linux-amd64
+            dist/release/proxyhub-linux-arm64
 
       - name: Upload assets to GitHub Release
         env:
@@ -171,14 +180,16 @@ jobs:
           bash scripts/release/notes.sh "$RELEASE_TAG" > dist/release-notes.md
           gh release create "$RELEASE_TAG" "${args[@]}" \
             dist/release/proxyhub_*.tar.gz \
+            dist/release/proxyhub-linux-amd64 \
+            dist/release/proxyhub-linux-arm64 \
             dist/release/SHA256SUMS \
             dist/release/SHA256SUMS.minisig
 
   docker:
     name: Publish GHCR multi-arch image
-    # needs.validate is required for needs.validate.outputs.* below; outputs
-    # are NOT transitive through test, an indirect need resolves to empty.
-    needs: [test, validate]
+    # Missing or invalid signing keys must block GHCR publication too.
+    # Keep validate as a direct dependency for its outputs.
+    needs: [package, validate]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:

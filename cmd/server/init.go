@@ -81,13 +81,17 @@ type initStore interface {
 // the system. stdin is the password channel; confirmation output goes to out.
 func runInit(args []string, stdin io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	configPath := fs.String("config", "config.yaml", "path to the config file")
+	var opts config.RuntimeOptions
+	opts.Bind(fs, false)
 	domain := fs.String("domain", "", "public domain serving the management UI (required)")
 	username := fs.String("username", "", "super-admin username to create (required)")
 	sitePath := fs.String("site-path", "", "Site Path prefix for the management UI (required)")
 	passwordStdin := fs.Bool("password-stdin", false, "read the admin password from stdin (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("init: unexpected positional arguments")
 	}
 
 	params, err := validateInitFlags(*domain, *username, *sitePath, *passwordStdin)
@@ -101,7 +105,7 @@ func runInit(args []string, stdin io.Reader, out io.Writer) error {
 	}
 	params.Password = password
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := opts.Load(true)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

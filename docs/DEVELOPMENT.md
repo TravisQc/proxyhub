@@ -70,8 +70,12 @@ echo "proxyhub-dev" | ./dist/proxyhub init -config config.dev.yaml \
 一切构建/测试动作统一经 Makefile(禁止裸 `go build`,避免二进制掉落根目录):
 
 ```bash
+make geoip-update  # 首次构建/测试前准备嵌入数据
 make build         # 完整构建(前端 + 后端,产物在 dist/)
 make build-all     # 多平台构建
+make package-linux # Linux 双架构单文件、兼容归档和 SHA256SUMS (dist/linux/)
+make test-release  # 离线校验发布清单和签名兼容性
+make smoke-linux   # 本机 Linux 上启动已打包程序,实测新装、备份与重启
 make test          # Go 测试
 make test-shell    # 安装/运维脚本测试套件
 make check         # 签入前聚合检查(vet + test + test-shell + lint-frontend)
@@ -80,6 +84,8 @@ make clean         # 清理产物
 ```
 
 **注意**:前端经 `go:embed` 编入二进制。改了前端必须跑 `make build`(而非只 build-backend),再 `make restart` 重启才生效。服务的启动/停止/重启/状态统一走 `make start|stop|restart|status`(幂等,pid 文件驱动)。
+
+`make start` 固定使用仓库运行目录,避免数据落到 `dist/` 随清理丢失。Linux CI 还会在临时 runner 实测 `systemd --user` 生命周期。CI 上传的测试包不等于正式发布。fork 首次正式发布前,维护者须在可信环境生成自己的 minisign 密钥对,按 `scripts/install/lib.sh` 的轮换说明替换内嵌公钥并配置对应的 `MINISIGN_PRIVATE_KEY` 仓库密钥。不得复用上游私钥或绕过验签。未配置时 CI 可测试构建,但 tag 发布会在签名步骤失败。
 
 ## 项目结构速览
 

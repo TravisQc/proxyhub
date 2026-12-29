@@ -17,7 +17,10 @@ describe('getStatus', () => {
       build_time: '2026-07-28_00:00:00'
     })
     const s = await getStatus()
-    expect(client.get).toHaveBeenCalledWith('/status')
+    expect(client.get).toHaveBeenCalledWith('/status', {
+      skipAuthRedirect: true,
+      skipErrorToast: true
+    })
     expect(s.version).toBe('1.2.3')
     expect(s.build_time).toBe('2026-07-28_00:00:00')
   })

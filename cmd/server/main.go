@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -18,9 +20,11 @@ import (
 	"github.com/taliove/proxyhub/internal/config"
 	"github.com/taliove/proxyhub/internal/detection"
 	"github.com/taliove/proxyhub/internal/geoip"
+	"github.com/taliove/proxyhub/internal/instance"
 	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/nodemon"
 	"github.com/taliove/proxyhub/internal/server"
+	"github.com/taliove/proxyhub/internal/service"
 	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 	"github.com/taliove/proxyhub/internal/xraymgr"
@@ -30,7 +34,7 @@ func main() {
 	// 子命令分发: 首个参数为已知子命令时走子命令路径,否则按服务启动处理
 	if len(os.Args) > 1 {
 		if handled, err := runSubcommand(os.Args[1], os.Args[2:]); handled {
-			if err != nil {
+			if err != nil && !errors.Is(err, flag.ErrHelp) {
 				fmt.Fprintf(os.Stderr, "错误: %v\n", err)
 				os.Exit(1)
 			}
@@ -38,10 +42,24 @@ func main() {
 		}
 	}
 
-	configPath := flag.String("config", "config.yaml", "配置文件路径")
+	var opts config.RuntimeOptions
+	opts.Bind(flag.CommandLine, true)
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), `ProxyHub - 单文件订阅管理服务
+用法: proxyhub [--data-dir DIR | --config FILE] [--port N]
+      proxyhub backup [--output-dir DIR] [--data-dir DIR | --config FILE]
+      proxyhub service install [--dry-run] [--data-dir DIR | --config FILE] [--port N]
+      proxyhub service start|stop|restart|status|uninstall  (Linux systemd --user)
+      proxyhub init | reset-mfa | state-fingerprint | version
+首次启动自动创建 var/config.yaml；保留旧版 config.yaml 和已有数据库。`)
+		flag.PrintDefaults()
+	}
 	flag.Parse()
-
-	if err := run(*configPath); err != nil {
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err := run(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
 		os.Exit(1)
 	}
@@ -51,6 +69,10 @@ func main() {
 // 调用方按服务启动继续处理。
 func runSubcommand(name string, args []string) (handled bool, err error) {
 	switch name {
+	case "service":
+		return true, service.Run(args, os.Stdout)
+	case "backup":
+		return true, runBackup(args, os.Stdout)
 	case "init":
 		return true, runInit(args, os.Stdin, os.Stdout)
 	case "state-fingerprint":
@@ -65,14 +87,27 @@ func runSubcommand(name string, args []string) (handled bool, err error) {
 	}
 }
 
-func run(configPath string) error {
-	cfg, err := config.Load(configPath)
+func run(opts config.RuntimeOptions) error {
+	rt, err := opts.Load(true)
 	if err != nil {
 		return fmt.Errorf("加载配置: %w", err)
 	}
+	cfg := rt.Config
+	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port))
+	// 先占用端口。重复启动失败时不得收口正在运行的实例持有的任务。
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("无法监听 %s，请检查端口或指定 --port: %w", addr, err)
+	}
+	defer listener.Close()
 
 	logger := newLogger(cfg.Log)
 
+	unlock, err := instance.Lock(cfg.Storage.Path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := store.Open(cfg.Storage.Path)
 	if err != nil {
 		return fmt.Errorf("打开数据库: %w", err)
@@ -148,7 +183,14 @@ func run(configPath string) error {
 	// 启动调度器(晚间标签重算 + 定时全员补齐;后者触发器在 server 层,持活节点池)
 	scheduler.SetExamAllTrigger(srv.TriggerScheduledExamAll)
 	go scheduler.Run(ctx)
-	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
+	if cfg.Backup.Enabled {
+		backupDone := make(chan struct{})
+		go func() {
+			defer close(backupDone)
+			runBackups(ctx, st, cfg, logger)
+		}()
+		defer func() { cancel(); <-backupDone }()
+	}
 	httpServer := &http.Server{
 		Addr:        addr,
 		Handler:     srv.Handler(),
@@ -171,6 +213,7 @@ func run(configPath string) error {
 	fmt.Printf("\n========================================\n")
 	fmt.Printf("  ProxyHub 已启动\n")
 	fmt.Printf("  监听地址:   http://%s\n", addr)
+	fmt.Printf("  配置文件:   %s\n  数据库:     %s\n", rt.ConfigPath, cfg.Storage.Path)
 	if !initialized {
 		fmt.Printf("  ⚠ 系统尚未初始化，请打开上述地址完成账号设置\n")
 	}
@@ -180,7 +223,7 @@ func run(configPath string) error {
 	if cfg.Server.MFAOptional {
 		logger.Warn("mfa_optional is ON: MFA enrollment is not enforced. This must never be enabled in production.")
 	}
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("HTTP 服务: %w", err)
 	}
 

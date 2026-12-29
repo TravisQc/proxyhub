@@ -1,0 +1,36 @@
+# ProxyHub 单文件部署。相对数据路径跟随本配置目录，--port 仅覆盖当次启动。
+server:
+  host: "127.0.0.1"
+  port: 8080
+
+storage:
+  relative_to_config: true
+  path: "data/data.db"
+
+# 未加密的本地 SQLite 快照，包含凭证。请勿将此目录公开。
+backup:
+  enabled: true
+  dir: "backup"
+  keep: 7
+
+health_check:
+  interval: 15m
+  latency_threshold: 500
+  test_url: "https://www.google.com"
+  timeout:
+    latency: 5s
+    request: 10s
+  concurrent: 30
+  retry: 2
+
+fetch:
+  connect_timeout: 15s
+  read_timeout: 120s
+
+filter:
+  nodes_per_region: 10
+  deduplicate: true
+
+log:
+  level: "info"
+  format: "json"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# package.sh — build reproducible ProxyHub release tarballs.
+# package.sh — build reproducible ProxyHub tarballs and standalone Linux binaries.
 #
 # The binary embeds Xray-core and the frontend via go:embed; there is NO
 # external Xray download anywhere in this pipeline.
@@ -19,9 +19,8 @@
 #                          => byte-identical tarballs.
 #   OUTPUT_DIR=path        Output directory (default: dist/release).
 #   MINISIGN_KEY_FILE=path minisign private key file. When set, SHA256SUMS is
-#                          signed into SHA256SUMS.minisig (the CI release path,
-#                          ADR 0036). When unset, signing is skipped with a
-#                          WARN so local rehearsals stay unblocked.
+#                          signed into SHA256SUMS.minisig (ADR 0036). When
+#                          unset, local rehearsals warn and CI signs separately.
 #
 set -Eeuo pipefail
 
@@ -104,9 +103,9 @@ stage_target() { # os arch stage_dir binary_source
 
 sha256() { # file
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
+    sha256sum <"$1" | awk '{print $1}'
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
+    shasum -a 256 <"$1" | awk '{print $1}'
   else
     return 1
   fi
@@ -114,9 +113,8 @@ sha256() { # file
 
 # sign_sums PUBLISH_DIR - sign PUBLISH_DIR/SHA256SUMS into SHA256SUMS.minisig
 # with minisign when MINISIGN_KEY_FILE points at a private key file. The
-# release workflow always sets it (and fails earlier when the secret is
-# absent), so a missing key here only happens in local rehearsals: warn and
-# leave the manifest unsigned. Key material is never logged.
+# release workflow signs in a separate mandatory step so build tools do not
+# receive the key. Key material is never logged.
 sign_sums() {
   local dir="$1"
   if [[ -z "${MINISIGN_KEY_FILE:-}" ]]; then
@@ -173,27 +171,36 @@ main() {
       || fail "archive failed for $os/$arch"
     assets+=("$asset")
     log "packaged $asset"
+
+    # Publish the exact executable in the tarball, without a second build.
+    case "$os/$arch" in
+      linux/amd64|linux/arm64)
+        asset="proxyhub-linux-$arch"
+        install -m 0755 "$stage/proxyhub" "$publish/$asset" || fail "could not stage $asset"
+        assets+=("$asset")
+        log "packaged $asset"
+        ;;
+    esac
   done
 
   # Combined checksum manifest, sorted by asset name for stability.
-  local sums_tmp="$workspace/SHA256SUMS"
-  : >"$sums_tmp"
+  local digest
+  printf '%s\n' "${assets[@]}" | LC_ALL=C sort >"$workspace/assets"
   while IFS= read -r asset; do
-    printf '%s  %s\n' "$(sha256 "$publish/$asset")" "$asset" >>"$sums_tmp" \
-      || fail "sha256 tool unavailable"
-  done < <(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)
-  mv "$sums_tmp" "$publish/SHA256SUMS"
+    digest="$(sha256 "$publish/$asset")" || fail "could not hash $asset"
+    printf '%s  %s\n' "$digest" "$asset"
+  done <"$workspace/assets" >"$publish/SHA256SUMS"
 
   sign_sums "$publish" || fail "could not sign SHA256SUMS"
 
   mkdir -p "$OUTPUT_DIR"
-  rm -f "$OUTPUT_DIR"/proxyhub_*.tar.gz "$OUTPUT_DIR/SHA256SUMS" "$OUTPUT_DIR/SHA256SUMS.minisig"
+  rm -f "$OUTPUT_DIR"/proxyhub_*.tar.gz "$OUTPUT_DIR"/proxyhub-linux-{amd64,arm64} \
+    "$OUTPUT_DIR/SHA256SUMS" "$OUTPUT_DIR/SHA256SUMS.minisig"
   cp "$publish"/* "$OUTPUT_DIR/" || fail "could not publish to $OUTPUT_DIR"
 
   log "release assets written to $OUTPUT_DIR:"
   local f
-  for f in "$OUTPUT_DIR"/proxyhub_*.tar.gz "$OUTPUT_DIR/SHA256SUMS" "$OUTPUT_DIR/SHA256SUMS.minisig"; do
-    [[ -f "$f" ]] || continue
+  for f in "$publish"/*; do
     log "  $(basename "$f")"
   done
 }

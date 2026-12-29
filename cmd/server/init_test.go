@@ -318,7 +318,7 @@ func writeInitConfig(t *testing.T, dir string) string {
   host: "127.0.0.1"
   port: 8080
 storage:
-  path: "%s"
+  path: %q
 health_check:
   interval: 15m
   latency_threshold: 500

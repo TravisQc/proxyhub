@@ -49,6 +49,45 @@ jobs:
       - name: Test
         run: make test
 
+  portable:
+    name: Linux single-file deployment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Test release manifests and signed asset verification
+        run: make test-release
+      - name: Package Linux amd64 and arm64
+        run: make geoip-update package-linux
+      - name: Exercise standalone startup, backups and systemd user service
+        env:
+          SMOKE_SYSTEMD: '1'
+        run: make smoke-linux
+      - name: Prepare checksums for the standalone CI binaries only
+        run: |
+          mkdir dist/ci
+          cp dist/linux/proxyhub-linux-{amd64,arm64} dist/ci/
+          grep -E '  proxyhub-linux-(amd64|arm64)$' dist/linux/SHA256SUMS > dist/ci/SHA256SUMS
+          (cd dist/ci && sha256sum -c SHA256SUMS)
+      - name: Keep unsigned Linux test binaries for this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proxyhub-linux-ci-${{ github.sha }}
+          path: dist/ci/
+          if-no-files-found: error
+          retention-days: 7
+
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-24.04

@@ -74,7 +74,7 @@
       @back="handleBackToPassword"
     />
 
-    <p class="login__footer">ProxyHub · 安全高效的订阅聚合</p>
+    <p v-if="!mfaActive" class="login__footer">请使用初始化时创建的账号，没有默认 admin 账号。</p>
   </AuthShell>
 </template>
 

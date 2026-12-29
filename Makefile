@@ -36,6 +36,17 @@ build-backend: geoip-check ## 构建后端
 
 build: build-frontend build-backend ## 完整构建（前端+后端）
 
+.PHONY: package-linux smoke-linux test-release
+package-linux: geoip-check ## 构建 Linux amd64/arm64 单文件与兼容归档,写入 dist/linux
+	TARGETS="linux/amd64 linux/arm64" OUTPUT_DIR=dist/linux bash scripts/release/package.sh
+	bash scripts/release/verify.sh dist/linux
+
+smoke-linux: ## 在 Linux 上用临时目录实测 dist/linux 中的本机架构制品
+	bash scripts/smoke/portable.sh
+
+test-release: ## 离线测试发布清单、签名和兼容归档
+	bash scripts/release/test_release.sh
+
 build-all: geoip-check build-frontend ## 构建所有平台
 	@echo "🔧 构建多平台二进制..."
 	@mkdir -p dist/{linux-amd64,linux-arm64,darwin-amd64,darwin-arm64,windows-amd64}
@@ -75,7 +86,7 @@ test-frontend: ## 前端单元测试(vitest,纯逻辑)
 
 test-shell: ## 运行安装/运维/GeoIP 脚本测试套件(scripts/*/test_*.sh)
 	@echo "🧪 运行 shell 测试套件..."
-	@for d in scripts/install scripts/geoip; do \
+	@for d in scripts/install scripts/geoip scripts/release; do \
 		for t in $$d/test_*.sh; do \
 			[ -f "$$t" ] || continue; \
 			bash "$$t" > /dev/null 2>&1 && echo "  ✅ $$t" || { echo "  ❌ $$t"; exit 1; }; \
@@ -104,7 +115,8 @@ start: ## 后台启动服务(已在运行则提示)
 	else \
 		mkdir -p var/log; \
 		rm -f $(PID_FILE); \
-		./dist/$(BINARY_NAME) > $(LOG_FILE) 2>&1 & \
+		if [ -f config.yaml ]; then set -- --config config.yaml; else set -- --data-dir "$$PWD/var"; fi; \
+		./dist/$(BINARY_NAME) "$$@" > $(LOG_FILE) 2>&1 & \
 		echo $$! > $(PID_FILE); \
 		sleep 2; \
 		if kill -0 $$(cat $(PID_FILE)) 2>/dev/null; then \
@@ -134,6 +146,7 @@ status: ## 查看服务状态
 	fi
 
 clean: ## 清理构建产物
+	@if [ -d dist ] && [ -n "$$(find dist -type d -name var -print -quit)" ]; then echo 'dist/ 下有运行数据，请先迁出后再清理'; exit 1; fi
 	rm -rf dist/*
 	rm -rf .test/data/*.db .test/logs/* .test/tmp/* .test/*.out .test/*.html
 	cd web && rm -rf dist node_modules

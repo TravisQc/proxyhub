@@ -2,6 +2,74 @@
 
 ProxyHub 内嵌 mihomo 代理内核，无需单独下载或配置。单二进制文件包含完整的前后端和代理内核。
 
+## Linux 单文件部署
+
+推荐个人用户使用普通 Linux 账户。运行核心功能只需一个二进制文件以及系统的 CA 证书，无需 Docker、Node.js、Go、外置数据库或 root 权限。下文的系统级安装器、Caddy 和 `proxyhubctl` 是另一种部署方式。不要让两个服务同时使用同一数据库。
+
+### 下载和启动
+
+用 `uname -m` 查看架构：`x86_64` 下载 `proxyhub-linux-amd64`，`aarch64` 下载 `proxyhub-linux-arm64`。从[本仓库的正式发布](https://github.com/TravisQc/proxyhub/releases)下载时，同目录放置 `SHA256SUMS` 和 `SHA256SUMS.minisig`，按该版本的发布说明，用可信源码中的验签脚本校验。也可以用 `gh attestation verify proxyhub-linux-amd64 --repo TravisQc/proxyhub` 核对构建来源。
+
+尚未发布时，可在[通过的 CI 运行](https://github.com/TravisQc/proxyhub/actions/workflows/ci.yml)底部下载 `proxyhub-linux-ci-*`，解压后在下载目录执行 `sha256sum -c SHA256SUMS`，确认两个文件都显示 `OK`。测试包保留 7 天，**未做正式发布签名**，校验和只能检查文件完整性，请核对仓库、分支和提交。
+
+```bash
+# 首次运行，以下以 x86_64 为例
+install -d -m 700 "$HOME/proxyhub"
+install -m 755 ./proxyhub-linux-amd64 "$HOME/proxyhub/proxyhub"
+cd "$HOME/proxyhub"
+./proxyhub
+```
+
+默认仅监听本机 `127.0.0.1:8080`。在个人电脑上执行 `ssh -N -L 18080:127.0.0.1:8080 user@server`，再用浏览器访问 `http://127.0.0.1:18080`，按向导创建账户并绑定 MFA。不要直接开放 8080。其他设备要从公网拉取订阅，可以只为 `/sub/*` 配置 HTTPS 反向代理，管理界面继续走 SSH 隧道。
+
+### 配置和数据位置
+
+默认在可执行文件旁的 `var/` 保存 `config.yaml`、`data/data.db` 和 `backup/`。新生成的配置仅当前用户可读写，已有文件不会被重写。程序目录只读时请显式指定 `--data-dir`。使用本地、私有、支持硬链接的文件系统。启动时核对输出的配置与数据库绝对路径。
+
+```bash
+./proxyhub --help
+./proxyhub --data-dir "$HOME/.local/share/proxyhub" --port 8888
+./proxyhub --config /path/to/existing/config.yaml
+```
+
+- `--port` 只覆盖本次监听端口，不改配置。固定端口可以编辑配置或在安装用户服务时指定。
+- `--data-dir` 指定整个运行目录，不是数据库文件。首次启动或 `init` 可在里面创建配置。`--config` 只读已有配置，路径不存在时退出。两个参数不能混用。
+- 不指定时会检查当前目录和程序目录的旧 `config.yaml`，以及程序目录的 `var/config.yaml`。多个不同路径同时存在时会要求显式选择。旧配置的相对数据库路径保持原有工作目录语义，程序旁自动发现的旧配置以程序目录为基准；新配置设置 `storage.relative_to_config: true`，随配置所在目录移动。
+- 旧版带 `--config` 的安装器和容器继续使用原路径。升级前记录工作目录和配置路径，**不要将现有数据库文件的父目录直接当成新的运行目录**。`init`、`reset-mfa`、`state-fingerprint`、`backup` 都接受相同的路径选项。
+
+### 用户级 systemd
+
+停止前台进程后，以部署用户执行。安装只启用服务，不会立即启动。自定义 `--data-dir`、`--config` 或 `--port` 时应在 `service install` 后重复传入，安装会固定路径和参数。
+
+```bash
+./proxyhub service install --dry-run
+./proxyhub service install
+./proxyhub service start
+./proxyhub service status
+journalctl --user -u proxyhub.service -f
+```
+
+需要登录用户的 systemd 会话。若注销后仍需运行或开机无人登录时启动，请让管理员执行 `sudo loginctl enable-linger "$USER"`。不使用 systemd 的系统可以直接前台运行或交由现有进程管理工具托管。`service restart` 重启，`service stop` 停止，`service uninstall` 停止并删除受管用户单元，**不删除数据**。
+
+### 备份、升级和恢复
+
+新部署默认启用本地自动快照。程序启动及每小时检查一次，数据库初始化后每个 UTC 日最多成功创建一份，默认保留最近 7 份。旧配置不自动启用。可在配置中设置：
+
+```yaml
+backup:
+  enabled: true
+  dir: backup
+  keep: 7
+```
+
+`dir` 相对于配置文件，请为每个实例使用独立私有目录。`keep` 为 1 至 365。手动执行 `./proxyhub backup` 或 `./proxyhub backup --data-dir /path/to/var --output-dir /path/to/private-backups` 会输出快照路径，不参与自动轮换。备份使用 SQLite 一致性快照并做完整性快速检查，**含有节点和账户凭证，未加密**。请单独备份配置文件，离机存放前加密；不要将数据库或快照放到静态文件网站。
+
+升级时先备份、停止服务，再用校验过的新二进制替换原程序，保持原文件名、路径和 `var/` 不变，最后启动并检查日志。恢复时停止服务，先将旧数据库和同名的 `-wal`、`-shm` 文件一起移到安全位置，再将选中的快照按原数据库路径复制回去，确保属主正确且权限为 `0600`。恢复不会自动还原配置文件。
+
+---
+
+以下是系统级安装器的要求和步骤，不是单文件模式的前置条件。
+
 ## 前置条件
 
 ### 系统要求

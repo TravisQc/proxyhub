@@ -34,10 +34,14 @@ import (
 // 密钥只从标准输入读取,不出现在命令行参数与 shell 历史中;不写入任何文件。
 func runStateFingerprint(args []string) error {
 	fs := flag.NewFlagSet("state-fingerprint", flag.ContinueOnError)
-	configPath := fs.String("config", "config.yaml", "配置文件路径")
+	var opts config.RuntimeOptions
+	opts.Bind(fs, false)
 	keyFromStdin := fs.Bool("authentication-key-stdin", false, "从标准输入读取一行认证密钥(必需)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("state-fingerprint: unexpected positional arguments")
 	}
 	if !*keyFromStdin {
 		return errors.New("缺少 --authentication-key-stdin: 认证密钥只能从标准输入读取,避免进入 shell 历史")
@@ -47,7 +51,7 @@ func runStateFingerprint(args []string) error {
 		return err
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := opts.Load(false)
 	if err != nil {
 		return fmt.Errorf("加载配置: %w", err)
 	}

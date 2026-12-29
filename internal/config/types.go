@@ -6,6 +6,7 @@ import "time"
 type Config struct {
 	Server      ServerConfig      `yaml:"server"`
 	Storage     StorageConfig     `yaml:"storage"`
+	Backup      BackupConfig      `yaml:"backup"`
 	HealthCheck HealthCheckConfig `yaml:"health_check"`
 	Fetch       FetchConfig       `yaml:"fetch"`
 	Filter      FilterConfig      `yaml:"filter"`
@@ -13,7 +14,14 @@ type Config struct {
 }
 
 type StorageConfig struct {
-	Path string `yaml:"path"`
+	Path             string `yaml:"path"`
+	RelativeToConfig bool   `yaml:"relative_to_config"`
+}
+
+type BackupConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Dir     string `yaml:"dir"`
+	Keep    int    `yaml:"keep"`
 }
 
 type ServerConfig struct {
