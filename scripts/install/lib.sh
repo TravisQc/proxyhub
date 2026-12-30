@@ -70,9 +70,9 @@ PROXYHUB_BRIDGE_SUBNET="${PROXYHUB_BRIDGE_SUBNET:-}"
 # in PROXYHUB_ROOT test mode (synthetic fixture keys): in production the
 # trust anchor must never be swappable via the environment.
 if [[ -n ${PROXYHUB_ROOT:-} ]]; then
-    PROXYHUB_MINISIGN_PUBKEY="${PROXYHUB_MINISIGN_PUBKEY:-RWQHrp6zfJDEQ0TWFXc5k3iL1ZhIADchbbRKuEIIzFaSvtfKD8Gmf/Lg}"
+    PROXYHUB_MINISIGN_PUBKEY="${PROXYHUB_MINISIGN_PUBKEY:-RWR9Rs0l5GmIttbv3nnTKaNTmUWYlaVy5I5RoMdROIT1zg83OazQp2Gh}"
 else
-    PROXYHUB_MINISIGN_PUBKEY="RWQHrp6zfJDEQ0TWFXc5k3iL1ZhIADchbbRKuEIIzFaSvtfKD8Gmf/Lg"
+    PROXYHUB_MINISIGN_PUBKEY="RWR9Rs0l5GmIttbv3nnTKaNTmUWYlaVy5I5RoMdROIT1zg83OazQp2Gh"
 fi
 
 # --------------------------------------------------------------------------
