@@ -208,8 +208,7 @@ func expandList(items []any, allNames []string, nodesByRegion map[string][]strin
 // pruneEmptyGroups 剔除 proxies 为空且无 use(provider) 的策略组,并清理其他组、
 // rules 中对已删除组的悬空引用。删除一个组可能使仅引用它的组也变空,故迭代到不动点。
 //
-// rules 中指向已删除组的策略会被改写为 DIRECT,避免 Clash 因引用不存在的策略而报错;
-// 组名带 emoji/地区前缀,与规则的 type/value/options 字段几乎不可能冲突,按整字段精确匹配。
+// rules 中指向已删除组的策略目标字段会被改写为 DIRECT,避免 Clash 因引用不存在的策略而报错。
 func pruneEmptyGroups(cfg map[string]any) {
 	groupsRaw, ok := cfg["proxy-groups"].([]any)
 	if !ok {
@@ -273,7 +272,9 @@ func filterDeadRefs(items []any, dead map[string]bool) []any {
 	return out
 }
 
-// scrubRules 将 rules 中指向已删除组的策略字段改写为 DIRECT。
+// scrubRules 将 rules 中指向已删除组的策略目标字段改写为 DIRECT。
+// 只检查策略目标位(最后一个字段,或末尾为 no-resolve/src 时的前一个字段),
+// 避免短组名(如 HK/JP/US)误改 GEOIP,JP,... 等规则的匹配值字段。
 func scrubRules(cfg map[string]any, dead map[string]bool) {
 	rulesRaw, ok := cfg["rules"].([]any)
 	if !ok {
@@ -287,9 +288,18 @@ func scrubRules(cfg map[string]any, dead map[string]bool) {
 			continue
 		}
 		fields := strings.Split(s, ",")
-		for i, f := range fields {
-			if dead[strings.TrimSpace(f)] {
-				fields[i] = "DIRECT"
+		if len(fields) >= 2 {
+			targetIdx := len(fields) - 1
+			for targetIdx > 1 {
+				opt := strings.TrimSpace(fields[targetIdx])
+				if opt == "no-resolve" || opt == "src" {
+					targetIdx--
+					continue
+				}
+				break
+			}
+			if dead[strings.TrimSpace(fields[targetIdx])] {
+				fields[targetIdx] = "DIRECT"
 			}
 		}
 		out = append(out, strings.Join(fields, ","))

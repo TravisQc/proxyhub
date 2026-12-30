@@ -333,6 +333,51 @@ rules:
 	}
 }
 
+func TestRenderTemplate_PruneShortRegionGroupPreservesRuleValue(t *testing.T) {
+	// 短地区组名(如 TW)被裁剪时,只改写规则的目标策略位,不得误伤 GEOIP,TW,... 的匹配值位。
+	tmpl := `
+proxy-groups:
+  - name: Proxies
+    type: select
+    proxies: [HK, TW, '{{nodes}}']
+  - name: HK
+    type: select
+    proxies: ['{{nodes:region=HK}}']
+  - name: TW
+    type: select
+    proxies: ['{{nodes:region=TW}}']
+rules:
+  - DOMAIN-SUFFIX,tw.example.com,TW
+  - IP-CIDR,203.0.113.0/24,TW,no-resolve
+  - IP-CIDR,198.51.100.0/24,TW,src
+  - IP-CIDR,192.0.2.0/24,TW,no-resolve,src
+  - GEOIP,TW,Proxies,no-resolve
+  - MATCH,TW
+`
+	data, err := RenderTemplate(tmpl, sampleNodes())
+	if err != nil {
+		t.Fatalf("RenderTemplate() error = %v", err)
+	}
+	doc := parseClash(t, data)
+
+	want := []string{
+		"DOMAIN-SUFFIX,tw.example.com,DIRECT",
+		"IP-CIDR,203.0.113.0/24,DIRECT,no-resolve",
+		"IP-CIDR,198.51.100.0/24,DIRECT,src",
+		"IP-CIDR,192.0.2.0/24,DIRECT,no-resolve,src",
+		"GEOIP,TW,Proxies,no-resolve",
+		"MATCH,DIRECT",
+	}
+	if len(doc.Rules) != len(want) {
+		t.Fatalf("rules = %v, want %v", doc.Rules, want)
+	}
+	for i := range want {
+		if doc.Rules[i] != want[i] {
+			t.Errorf("rules[%d] = %q, want %q", i, doc.Rules[i], want[i])
+		}
+	}
+}
+
 func TestRenderTemplate_EmptyTemplate(t *testing.T) {
 	_, err := RenderTemplate("", sampleNodes())
 	if err == nil {
