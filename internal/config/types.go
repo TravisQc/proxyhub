@@ -31,9 +31,10 @@ type ServerConfig struct {
 	// X-Forwarded-For / X-Real-IP 才会被采信。未设置(缺省)沿用 loopback
 	// 惯例(Caddy 拓扑);显式置为空列表表示不信任任何对端(直连暴露部署)。
 	TrustedProxies []string `yaml:"trusted_proxies"`
-	// SetupToken 允许非本地直连的调用方执行 POST /api/setup(首次初始化)。
-	// 本地直连(无转发头的 loopback)永远不需要 token。也可经环境变量
-	// PROXYHUB_SETUP_TOKEN 注入(优先级高于配置文件)。
+	// SetupToken 可选的首次初始化保护令牌。未配置时默认不要求本地直连，
+	// 可直接在网页完成 POST /api/setup；配置后（或经环境变量
+	// PROXYHUB_SETUP_TOKEN 注入，优先级高于配置文件），非本地直连调用方必须
+	// 经 X-Setup-Token 请求头出示匹配的令牌。
 	SetupToken string `yaml:"setup_token"`
 	// MFAOptional 放开强制 MFA(未绑定账号也可进入业务面)。仅限本机开发
 	// 环境;生产部署严禁开启,启动时会有 WARN 日志提醒。

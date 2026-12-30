@@ -5,16 +5,6 @@
       <p>无法读取系统状态。请检查服务是否运行，以及管理地址是否正确。</p>
       <el-button @click="checkStatus">重新检查</el-button>
     </section>
-    <section v-else-if="access === 'remote'" class="setup-help">
-      <h2>请通过本机连接创建管理员</h2>
-      <p>系统尚未初始化，没有默认账号。请勿尝试使用 admin 登录。</p>
-      <p>在自己的电脑上运行以下命令，将 user@server 换成服务器的 SSH 用户名和地址：</p>
-      <pre>ssh -N -L 18080:127.0.0.1:{{ port }} user@server</pre>
-      <p>如果使用端口映射或反向代理，请把 {{ port }} 改为服务器上 ProxyHub 实际监听的端口。</p>
-      <p>保持终端打开，在这台电脑的浏览器访问：</p>
-      <pre>http://127.0.0.1:18080{{ appBase() }}/setup</pre>
-      <el-button @click="checkStatus">重新检查初始化状态</el-button>
-    </section>
     <template v-else>
       <el-steps :active="step" finish-status="success" align-center>
         <el-step title="管理员账户" />
@@ -93,13 +83,11 @@ import { ElMessage } from 'element-plus'
 import AuthShell from '@/components/AuthShell.vue'
 import client from '@/api/client'
 import { getStatus } from '@/api/status'
-import { appBase } from '@/utils/base'
 
 const router = useRouter()
 const step = ref(0)
 const saving = ref(false)
-const access = ref<'checking' | 'failed' | 'remote' | 'local'>('checking')
-const port = window.location.port || '8080'
+const access = ref<'checking' | 'failed' | 'ready'>('checking')
 
 async function checkStatus() {
   access.value = 'checking'
@@ -114,11 +102,7 @@ async function checkStatus() {
       access.value = 'failed'
       return
     }
-    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
-    access.value =
-      status.setup_local === false || (!loopback && window.location.protocol !== 'https:')
-        ? 'remote'
-        : 'local'
+    access.value = 'ready'
   } catch {
     access.value = 'failed'
   }
@@ -134,7 +118,7 @@ const form = reactive({
 })
 
 const nextStep = async () => {
-  if (saving.value || access.value !== 'local') return
+  if (saving.value || access.value !== 'ready') return
   if (step.value === 0) {
     form.username = form.username.trim()
     if (['admin', 'root'].includes(form.username.toLowerCase())) {
@@ -178,7 +162,9 @@ const nextStep = async () => {
     } catch (err) {
       const res = (err as { response?: { status?: number; data?: unknown } })?.response
       if (res?.status === 403) {
-        access.value = 'remote'
+        ElMessage.error(
+          '服务端已配置初始化令牌（setup_token），请通过 X-Setup-Token 或移除该配置后再初始化'
+        )
       } else if (res?.status === 400) {
         const reason = typeof res.data === 'string' ? res.data.trim() : ''
         if (reason === 'system already initialized') {
@@ -205,19 +191,6 @@ const nextStep = async () => {
 .setup-help {
   line-height: 1.65;
   color: var(--ph-text-secondary);
-}
-
-.setup-help h2 {
-  font-size: 18px;
-  color: var(--ph-text-primary);
-}
-
-.setup-help pre {
-  padding: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  border-radius: var(--ph-radius);
-  background: var(--ph-bg-page);
 }
 
 .step-alert {

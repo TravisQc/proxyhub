@@ -38,16 +38,18 @@ ProxyHub 的 IP 防线（IP2Ban、蜜罐、登录验证码、IP 黑名单、订�
 - **豁免只看直连**：所有 loopback 豁免（登录免封、蜜罐豁免、验证码豁免、黑名单逃生口）只对"无转发头的 loopback 直连"生效。转发来的 `127.0.0.1` 是调用方可伪造的值，一律不豁免。
 - **禁止伪造即禁止枚举**：伪造 XFF 不能把调用方变成"另一个 IP"之外的任何东西；它既骗不过封禁（封的是解析后的有效 IP），也骗不过黑名单（黑名单检查在豁免判定之后照常执行）。
 
-### `/api/setup` 初始化闸门
+### `/api/setup` 首次初始化
 
-首次初始化等于接管管理员账号，因此 `/api/setup` 只接受两类调用方：
+默认未配置 `server.setup_token` 时，`/api/setup` 不再要求本机直连，访问网页即可直接通过初始化向导创建首个管理员账号；一旦完成初始化，后续所有 `/api/setup` 请求都会返回 `400`。
+
+如果希望在未初始化窗口额外限制远程调用，可显式配置 `server.setup_token`（或环境变量 `PROXYHUB_SETUP_TOKEN`）。配置后，`/api/setup` 只接受两类调用方：
 
 1. 本地直连（无转发头的 loopback）；
-2. 出示 `server.setup_token`（或环境变量 `PROXYHUB_SETUP_TOKEN`）的调用方，经 `X-Setup-Token` 头常数时间比对（不接受 query 参数——URL 会进代理 access log 与 Referer）。
+2. 经 `X-Setup-Token` 请求头出示匹配令牌的调用方（常数时间比对；不接受 query 参数——URL 会进代理 access log 与 Referer）。
 
-注意闸门**不**接受"经代理解析出的本机客户端":`trusted_proxies` 允许声明任意受信代理，而追加式代理（如 nginx 默认）会让伪造的 `X-Forwarded-For: 127.0.0.1` 解析成本机。合法的远程初始化一律走 setup token。
+注意启用 `setup_token` 时，闸门**不**接受「经代理解析出的本机客户端」：`trusted_proxies` 允许声明任意受信代理，而追加式代理（如 nginx 默认）会让伪造的 `X-Forwarded-For: 127.0.0.1` 解析成本机。
 
-安装器的一键部署走 `proxyhub init` CLI 初始化（密码经 stdin 管道，不进 argv/日志），不依赖该 HTTP 端点。Docker 部署必须把端口绑回环（`-p 127.0.0.1:8080:8080`）；把未初始化实例直接暴露到网络，等价于把管理员账号交给最先到达的人。
+安装器的一键部署走 `proxyhub init` CLI 初始化（密码经 stdin 管道，不进 argv/日志），不依赖该 HTTP 端点。请在新装实例暴露到不可信网络前尽快完成网页初始化，或先通过 `server.setup_token` / `proxyhub init` 完成保护，避免被他人抢先创建管理员账号。
 - 自动证书续期（避免人为失误）
 - HTTP/2 和现代 TLS 协议支持
 
