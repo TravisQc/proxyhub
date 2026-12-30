@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/taliove/proxyhub/internal/generator"
 	"github.com/taliove/proxyhub/internal/store"
 )
 
@@ -63,12 +64,12 @@ func TestResetTemplateToDefault(t *testing.T) {
 		t.Fatalf("GetTemplateByName after reset: %v", err)
 	}
 
-	// Embedded default should contain characteristic strings
+	// Embedded default should match generator.DefaultTemplate() verbatim
 	if !strings.Contains(tmpl.Content, "proxy-groups:") {
-		t.Errorf("reset content missing 'proxy-groups:', got: %s", tmpl.Content[:100])
+		t.Errorf("reset content missing 'proxy-groups:', got: %s", tmpl.Content[:min(100, len(tmpl.Content))])
 	}
-	if !strings.Contains(tmpl.Content, "🚀 节点选择") {
-		t.Errorf("reset content missing characteristic emoji groups")
+	if tmpl.Content != generator.DefaultTemplate() {
+		t.Errorf("reset content does not match embedded default template")
 	}
 
 	// Verify a new version was created (should have 3 versions now)

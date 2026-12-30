@@ -236,7 +236,7 @@ func TestBulkWriteBudget(t *testing.T) {
 
 // TestStreamDeadline_Subscription /sub 公开端点一次写全量(Clash YAML 可达数 MB),
 // 写出前按响应大小自设写 deadline(issue #143):全局 WriteTimeout=0,
-// 慢读连接不得无限期钉住 handler goroutine。小响应体 = 基础预算 30s。
+// 慢读连接不得无限期钉住 handler goroutine。预算按实际响应体大小经 bulkWriteBudget 计算。
 func TestStreamDeadline_Subscription(t *testing.T) {
 	srv, st := newTestServer(t, pullLogNodes())
 	ep, _ := st.CreateEndpoint("deadline 设备")
@@ -251,7 +251,7 @@ func TestStreamDeadline_Subscription(t *testing.T) {
 	if rec.code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.code, rec.body.String())
 	}
-	assertDeadlineNear(t, rec, bulkWriteBaseBudget)
+	assertDeadlineNear(t, rec, bulkWriteBudget(rec.body.Len()))
 	if rec.body.Len() == 0 {
 		t.Error("subscription body is empty, want non-zero bytes")
 	}
@@ -291,7 +291,7 @@ func TestStreamDeadline_EndpointPreview(t *testing.T) {
 	if rec.code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.code, rec.body.String())
 	}
-	assertDeadlineNear(t, rec, bulkWriteBaseBudget)
+	assertDeadlineNear(t, rec, bulkWriteBudget(rec.body.Len()))
 	if !strings.Contains(rec.body.String(), `"content"`) {
 		t.Errorf("preview body missing content field: %q", rec.body.String())
 	}
