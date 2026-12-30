@@ -161,50 +161,6 @@
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane v-if="authStore.isSuperAdmin" label="带宽测试配置" name="bandwidth">
-          <el-form label-width="180px" class="settings-form">
-            <el-alert
-              type="info"
-              :closable="false"
-              class="settings-alert"
-              title="采用固定时长测速：下行、上行各跑满「测速时长」（默认 10s）。数据量仅作上限。"
-            />
-            <el-form-item label="测速时长（秒/方向）">
-              <el-input v-model="settings.bandwidth_test_duration_sec" placeholder="10" />
-            </el-form-item>
-            <el-form-item label="下行探测 URL">
-              <el-input
-                v-model="settings.bandwidth_down_url"
-                placeholder="https://speed.cloudflare.com/__down?bytes=1073741824"
-              />
-            </el-form-item>
-            <el-form-item label="上行探测 URL">
-              <el-input
-                v-model="settings.bandwidth_up_url"
-                placeholder="https://speed.cloudflare.com/__up"
-              />
-            </el-form-item>
-            <el-form-item label="上行数据上限（字节）">
-              <el-input v-model="settings.bandwidth_up_bytes" placeholder="1073741824 (1GB)" />
-            </el-form-item>
-            <el-form-item label="单方向硬超时（秒）">
-              <el-input v-model="settings.bandwidth_dir_timeout_sec" placeholder="20" />
-            </el-form-item>
-            <el-form-item label="整体超时（秒）">
-              <el-input v-model="settings.bandwidth_timeout_sec" placeholder="60" />
-            </el-form-item>
-            <el-form-item label="下行合格阈值（Mbps）">
-              <el-input v-model="settings.bandwidth_min_down_mbps" placeholder="1.0" />
-            </el-form-item>
-            <el-form-item label="上行合格阈值（Mbps）">
-              <el-input v-model="settings.bandwidth_min_up_mbps" placeholder="1.0" />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" @click="saveSettings">保存</el-button>
-            </el-form-item>
-          </el-form>
-        </el-tab-pane>
-
         <el-tab-pane v-if="authStore.isSuperAdmin" label="直连出口" name="egress">
           <DirectEgressSettings />
         </el-tab-pane>
@@ -259,11 +215,11 @@ import {
 
 const authStore = useAuthStore()
 
-// tab 深链(?tab=security|alert|subscription|bandwidth|egress|detection|mfa):
+// tab 深链(?tab=security|alert|subscription|egress|detection|mfa):
 // 超管专属 tab 对普通用户落到其首个可见 tab(逻辑在 useTabQuery)。
 const { activeTab } = useTabQuery(
   () => (authStore.isSuperAdmin ? 'security' : 'subscription'),
-  authStore.isSuperAdmin ? [] : ['security', 'alert', 'bandwidth', 'egress']
+  authStore.isSuperAdmin ? [] : ['security', 'alert', 'egress']
 )
 
 const overridden = ref<Record<string, boolean>>({})

@@ -93,18 +93,10 @@
           max-height="200"
           class="preview-nodes-table"
         >
-          <el-table-column prop="name" label="节点名" width="140" show-overflow-tooltip />
-          <el-table-column prop="region" label="地区" width="70" />
-          <el-table-column prop="latency" label="延迟（ms）" width="90" />
-          <el-table-column prop="source" label="来源" width="100" show-overflow-tooltip />
-          <el-table-column label="带宽" width="100">
-            <template #default="{ row }">
-              <span v-if="row.bandwidth_down_mbps">
-                {{ Math.round(row.bandwidth_down_mbps) }}M
-              </span>
-              <span v-else class="cfg-hint">-</span>
-            </template>
-          </el-table-column>
+          <el-table-column prop="name" label="节点名" width="160" show-overflow-tooltip />
+          <el-table-column prop="region" label="地区" width="80" />
+          <el-table-column prop="latency" label="延迟（ms）" width="100" />
+          <el-table-column prop="source" label="来源" min-width="120" show-overflow-tooltip />
         </el-table>
         <div v-if="preview.count > preview.nodes.length" class="cfg-hint">
           仅展示前 {{ preview.nodes.length }} 个，共命中 {{ preview.count }} 个节点

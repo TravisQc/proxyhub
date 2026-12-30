@@ -190,10 +190,10 @@ const mountPage = () =>
   mount(SpeedtestPage, { global: { directives: { loading: {} }, stubs: globalStubs } })
 
 describe('路由注册（主导航入口）', () => {
-  it('本机实测出现在导航菜单', () => {
+  it('测速页不再出现在主导航菜单', () => {
     const sections = getMenuSections(router)
     const items = sections.flatMap((s) => s.items)
-    expect(items.some((i) => i.path === '/speedtest' && i.title === '本机实测')).toBe(true)
+    expect(items.some((i) => i.path === '/speedtest')).toBe(false)
   })
 })
 

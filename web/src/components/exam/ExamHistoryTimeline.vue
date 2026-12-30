@@ -9,7 +9,7 @@
 
     <!-- 空历史引导态:引导用户去跑一次深度体检 -->
     <div v-else-if="items.length === 0" class="exam-timeline-empty">
-      <div class="muted">尚未体检。深度体检会采样稳定性、多地域测速与流媒体/AI 解锁。</div>
+      <div class="muted">尚未体检。深度体检会采样延迟与稳定性、出网信息与流媒体/AI 解锁。</div>
       <el-button type="primary" size="small" @click="emit('exam')">去跑一次深度体检</el-button>
     </div>
 

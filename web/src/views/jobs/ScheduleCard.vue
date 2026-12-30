@@ -23,7 +23,7 @@
       <el-form-item label="启用全员补齐">
         <el-switch v-model="form.exam_enabled" />
         <span class="hint">
-          开启后每天在指定时刻对全部节点做完整体检（补齐稳定性/解锁/出网/带宽/标签）。
+          开启后每天在指定时刻对全部节点做补齐检查（补齐稳定性/解锁/出网/延迟/标签）。
         </span>
       </el-form-item>
       <el-form-item label="补齐时刻">

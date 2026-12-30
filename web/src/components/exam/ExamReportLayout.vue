@@ -15,7 +15,12 @@
       />
     </div>
     <div class="exam-col">
-      <RegionSpeedSection :regions="regions" :active="regionActive" :terminal="terminal" />
+      <RegionSpeedSection
+        v-if="regions.length > 0"
+        :regions="regions"
+        :active="regionActive"
+        :terminal="terminal"
+      />
       <UnlockSection :results="unlocks" :active="unlockActive" :terminal="terminal" />
     </div>
   </div>

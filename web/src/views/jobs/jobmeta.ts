@@ -12,6 +12,7 @@ const KIND_LABELS: Record<string, string> = {
   exam_stability: '出网+稳定性',
   batch_exam: '深度体检',
   batch_detection: '出网快速检测',
+  batch_latency: '测试延迟',
   batch_stability: '出网+稳定性',
   batch_speedtest: '快速测速',
   retag_all: '晚间标签重算',
@@ -109,6 +110,7 @@ export function parseJobParams(params: string | undefined): JobParams | null {
 export function scopeLabel(job: { kind: string; key: string; params?: string }): string {
   switch (job.kind) {
     case 'batch_detection':
+    case 'batch_latency':
     case 'batch_stability':
     case 'batch_speedtest':
     case 'batch_exam': {

@@ -30,18 +30,7 @@ func (d *Detector) ExamStreamSimplified(ctx context.Context, node *subscription.
 	// 第二段:稳定性采样(1Hz 探测 generate_204),独占会话。
 	stages = append(stages, stabilityStage(cfg, realClock(), probe))
 
-	// 第三段:基准下行(Cloudflare 就近 POP 单行对照),跳过多地域 8 区测速。
-	// 基准行足以判断带宽级别(个位 Mbps vs 百 Mbps),多地域 8 区在批量场景下墙钟过长。
-	if rprobe, rerr := d.regionSpeedProbeFactory(node); rerr == nil {
-		// 只测基准行(examRegionsWithBaseline 首元素),不测 8 区
-		baselineRegion := examRegionsWithBaseline()[0]
-		stages = append(stages, regionSpeedStage([]Region{baselineRegion}, withRegionRetry(rprobe)))
-	} else {
-		// 工厂失败时推降级段(单行 error)
-		stages = append(stages, regionSpeedErrorStage([]Region{examRegionsWithBaseline()[0]}, rerr))
-	}
-
-	// 跳过第四段(解锁判定):批量体检用批量检测覆盖,不在此重复。
+	// 不再执行基准下载测速与解锁判定,只保留出网与延迟稳定性采样。
 
 	orch := &ExamOrchestrator{stages: stages}
 	return orch.Run(ctx, emit)

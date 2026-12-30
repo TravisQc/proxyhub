@@ -51,9 +51,7 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'speedtest',
-        name: 'Speedtest',
-        component: () => import('@/views/speedtest/index.vue'),
-        meta: { title: '本机实测', icon: 'Odometer', group: 'overview' }
+        redirect: 'nodes'
       },
       {
         path: 'airports',

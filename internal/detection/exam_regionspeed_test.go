@@ -189,9 +189,7 @@ func TestExamStream_StageOrder(t *testing.T) {
 
 	var phases []string
 	egressDoneAt, firstSampleAt, stabilityDoneAt := -1, -1, -1
-	firstRegionAt, regionDoneAt := -1, -1
 	firstUnlockAt, unlockDoneAt, doneAt := -1, -1, -1
-	var firstRegionName string
 	report := d.ExamStream(context.Background(), node, func(e ExamEvent) {
 		i := len(phases)
 		phases = append(phases, e.Phase+"/"+e.Section)
@@ -204,13 +202,6 @@ func TestExamStream_StageOrder(t *testing.T) {
 			}
 		case e.Phase == "section_done" && e.Section == "stability":
 			stabilityDoneAt = i
-		case e.Phase == "region":
-			if firstRegionAt == -1 {
-				firstRegionAt = i
-				firstRegionName = e.Region.Name
-			}
-		case e.Phase == "section_done" && e.Section == "region_speed":
-			regionDoneAt = i
 		case e.Phase == "unlock":
 			if firstUnlockAt == -1 {
 				firstUnlockAt = i
@@ -222,8 +213,8 @@ func TestExamStream_StageOrder(t *testing.T) {
 		}
 	})
 
-	if egressDoneAt == -1 || firstSampleAt == -1 || stabilityDoneAt == -1 || firstRegionAt == -1 ||
-		regionDoneAt == -1 || firstUnlockAt == -1 || unlockDoneAt == -1 || doneAt == -1 {
+	if egressDoneAt == -1 || firstSampleAt == -1 || stabilityDoneAt == -1 ||
+		firstUnlockAt == -1 || unlockDoneAt == -1 || doneAt == -1 {
 		t.Fatalf("missing key events: %v", phases)
 	}
 	// 出网段独占:其 section_done 在稳定性首个采样之前(跑完才进采样)。
@@ -231,22 +222,17 @@ func TestExamStream_StageOrder(t *testing.T) {
 		t.Errorf("egress must finish before stability sampling: egressDone=%d firstSample=%d (%v)",
 			egressDoneAt, firstSampleAt, phases)
 	}
-	// 全序:出网 -> 稳定性 -> 多地域 -> 解锁 -> done。
-	if !(firstSampleAt < stabilityDoneAt && stabilityDoneAt < firstRegionAt &&
-		firstRegionAt < regionDoneAt && regionDoneAt < firstUnlockAt &&
+	// 全序:出网 -> 稳定性 -> 解锁 -> done(不再执行多地域测速)。
+	if !(firstSampleAt < stabilityDoneAt && stabilityDoneAt < firstUnlockAt &&
 		firstUnlockAt < unlockDoneAt && unlockDoneAt < doneAt) {
-		t.Errorf("stage order wrong: egressDone=%d firstSample=%d stabilityDone=%d firstRegion=%d regionDone=%d firstUnlock=%d unlockDone=%d done=%d (%v)",
-			egressDoneAt, firstSampleAt, stabilityDoneAt, firstRegionAt, regionDoneAt, firstUnlockAt, unlockDoneAt, doneAt, phases)
+		t.Errorf("stage order wrong: egressDone=%d firstSample=%d stabilityDone=%d firstUnlock=%d unlockDone=%d done=%d (%v)",
+			egressDoneAt, firstSampleAt, stabilityDoneAt, firstUnlockAt, unlockDoneAt, doneAt, phases)
 	}
-	if firstRegionName != "基准" {
-		t.Errorf("first region row = %q, want 基准 (baseline is the first multi-region row)", firstRegionName)
-	}
-	if report.Egress == nil || report.Stability == nil || report.RegionSpeed == nil || report.Unlock == nil {
+	if report.Egress == nil || report.Stability == nil || report.Unlock == nil {
 		t.Errorf("report missing sections: %+v", report)
 	}
-	// 基准行 + 8 区 = len(examRegions)+1。
-	if len(report.RegionSpeed.Regions) != len(examRegions)+1 {
-		t.Errorf("region rows = %d, want %d (baseline + %d regions)", len(report.RegionSpeed.Regions), len(examRegions)+1, len(examRegions))
+	if report.RegionSpeed != nil {
+		t.Errorf("report.RegionSpeed = %+v, want nil (测速段已移除)", report.RegionSpeed)
 	}
 }
 

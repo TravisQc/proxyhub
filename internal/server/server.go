@@ -100,6 +100,7 @@ type Server struct {
 	batchExamJobs      *detection.BatchExamJobManager
 	stabilityExamJobs  *detection.ExamJobManager
 	batchStabilityJobs *detection.BatchStabilityJobManager
+	batchLatencyJobs   *detection.BatchLatencyJobManager
 	speedtestJobs      *detection.BatchSpeedtestJobManager
 	testOrchestrator   *airporttest.Orchestrator
 	// airportTestJobs 机场测试任务运行时(kind=airport_test,issue 0025 迁入);
@@ -220,6 +221,16 @@ func New(cfg *config.Config, st *store.Store, nodes NodeSource, webFS fs.FS, log
 			detection.WithBatchStabilityJobStore(st.Jobs()),
 			detection.WithBatchStabilityErrorHandler(func(err error) {
 				logger.Warn("batch stability job persistence", "error", err)
+			}),
+		)
+
+		// 批量延迟测试任务管理器:按属主单例,并发测真实代理延迟,不做带宽下载测速。
+		s.batchLatencyJobs = detection.NewBatchLatencyJobManager(
+			s.runNodeLatencyTest,
+			s.onBatchLatencyComplete,
+			detection.WithBatchLatencyJobStore(st.Jobs()),
+			detection.WithBatchLatencyErrorHandler(func(err error) {
+				logger.Warn("batch latency job persistence", "error", err)
 			}),
 		)
 
@@ -565,6 +576,11 @@ func (s *Server) RecoverJobs() {
 			s.logger.Warn("recover interrupted batch stability jobs failed", "error", err)
 		}
 	}
+	if s.batchLatencyJobs != nil {
+		if err := s.batchLatencyJobs.RecoverInterrupted(); err != nil {
+			s.logger.Warn("recover interrupted batch latency jobs failed", "error", err)
+		}
+	}
 	if s.speedtestJobs != nil {
 		if err := s.speedtestJobs.RecoverInterrupted(); err != nil {
 			s.logger.Warn("recover interrupted batch speedtest jobs failed", "error", err)
@@ -753,6 +769,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/nodes/stability/batch", guard(s.handleBatchStability))
 	mux.HandleFunc("GET /api/nodes/stability/batch/stream", guard(s.handleBatchStabilityStream))
 	mux.HandleFunc("POST /api/nodes/stability/batch/cancel", guard(s.handleBatchStabilityCancel))
+
+	// 批量测试延迟(并发测真实代理延迟,不含测速)
+	mux.HandleFunc("POST /api/nodes/latency/batch", guard(s.handleBatchLatency))
+	mux.HandleFunc("POST /api/nodes/latency/batch/cancel", guard(s.handleBatchLatencyCancel))
 
 	// 快速测速(动作3):批量形态(任务化,仅基准下行)
 	mux.HandleFunc("POST /api/nodes/speedtest/batch", guard(s.handleBatchSpeedtest))

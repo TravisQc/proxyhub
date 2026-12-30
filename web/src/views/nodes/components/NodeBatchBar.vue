@@ -12,15 +12,14 @@
 
     <el-divider direction="vertical" />
 
-    <!-- 主入口「补齐信息」= 深度体检全量(CONTEXT「检查动作」);三个子集动作收进「高级」下拉。
-         0 勾选禁用;任一动作运行中禁用其余动作(串行,避免争用检测会话)。 -->
+    <!-- 主入口「测试延迟」= batch_latency(并发测延迟,不做测速);其余诊断动作收进「高级」下拉。 -->
     <el-button
       type="primary"
       size="small"
       :disabled="count === 0 || anyRunning"
-      @click="emit('start', 'exam')"
+      @click="emit('start', 'latency')"
     >
-      补齐信息
+      测试延迟
     </el-button>
     <el-dropdown trigger="click" @command="(id: BatchActionId) => emit('start', id)">
       <el-button size="small" :disabled="count === 0 || anyRunning">
@@ -77,8 +76,8 @@ import { ArrowDown } from '@element-plus/icons-vue'
 // 与既有勾选操作(屏蔽/取消屏蔽/刷新名称),以及页面级非检查命令(「更多」菜单)。
 // 4 动作词汇与单节点面同名同义(见 CONTEXT「检查动作」)。进度复用 jobs 轮询(完成 x/N,可取消)。
 
-// BatchActionId 检查动作标识;exam = 主入口「补齐信息」(backfill),exam-full = 高级「深度体检」。
-export type BatchActionId = 'detect' | 'stability' | 'speedtest' | 'exam' | 'exam-full'
+// BatchActionId 检查动作标识;latency = 主入口「测试延迟」,其余收进「高级」下拉。
+export type BatchActionId = 'latency' | 'detect' | 'stability' | 'exam' | 'exam-full'
 
 // BatchActionState 单个动作的运行态与进度。
 export interface BatchActionState {
@@ -112,8 +111,8 @@ const emit = defineEmits<{
 const anyRunning = computed(() => props.actions.some((a) => a.state.running))
 // 当前运行中的动作(至多一个),用于显示进度与取消。
 const runningAction = computed(() => props.actions.find((a) => a.state.running) ?? null)
-// 「高级」下拉 = 三个子集动作(主入口 exam 不在其中,避免重复)
-const subActions = computed(() => props.actions.filter((a) => a.id !== 'exam'))
+// 「高级」下拉 = 其余诊断动作(主入口 latency 不在其中,避免重复)
+const subActions = computed(() => props.actions.filter((a) => a.id !== 'latency'))
 </script>
 
 <style scoped>

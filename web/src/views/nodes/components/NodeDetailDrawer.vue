@@ -130,17 +130,7 @@
         <div v-else class="muted">该节点暂无检测记录，可点下方「出网快速检测」运行检测。</div>
       </div>
 
-      <div v-if="node.bandwidth_down_mbps || node.bandwidth_up_mbps" class="drawer-block bw-detail">
-        <span class="bw-label">带宽测试：</span>
-        <el-tag size="small" type="success" class="num">
-          下行 {{ (node.bandwidth_down_mbps || 0).toFixed(1) }} Mbps
-        </el-tag>
-        <el-tag size="small" type="success" class="num">
-          上行 {{ (node.bandwidth_up_mbps || 0).toFixed(1) }} Mbps
-        </el-tag>
-      </div>
-
-      <!-- 体检历史时间线:历次深度体检,点开看完整三段报告卡;空历史给引导态 -->
+      <!-- 体检历史时间线:历次深度体检,点开看完整报告卡;空历史给引导态 -->
       <div class="drawer-block">
         <ExamHistoryTimeline
           :entries="examEntries"
@@ -150,22 +140,19 @@
         />
       </div>
 
-      <!-- 抽屉内检查动作:主入口「补齐信息」在前,子集动作与深度体检随后(与行内/批量同词汇)。 -->
+      <!-- 抽屉内检查动作:主入口「测延迟」在前,其余非测速诊断动作随后 -->
       <div class="drawer-actions">
-        <el-button type="primary" size="small" @click="emit('action', node, 'backfill')">
-          补齐信息
+        <el-button type="primary" size="small" @click="emit('action', node, 'latency')">
+          测延迟
         </el-button>
         <el-button size="small" :disabled="detecting" @click="emit('action', node, 'detect')">
           {{ detecting ? '出网快速检测（进行中）' : '出网快速检测' }}
         </el-button>
         <el-button size="small" @click="emit('action', node, 'stability')">出网+稳定性</el-button>
-        <el-button size="small" @click="emit('action', node, 'speedtest')">快速测速</el-button>
+        <el-button size="small" @click="emit('action', node, 'backfill')">补齐信息</el-button>
         <el-button size="small" @click="emit('action', node, 'exam')">
           {{ runningExamKeys.has(node.node_key) ? '深度体检（查看进度）' : '深度体检' }}
         </el-button>
-        <el-button size="small" @click="emit('action', node, 'client-speedtest')"
-          >本机实测</el-button
-        >
         <el-button v-if="canShowNodeQR(node)" size="small" @click="showNodeQR(node)">
           节点二维码
         </el-button>
@@ -215,7 +202,6 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  // 统一 4 动作分发(cmd 与行内下拉同义):detect/stability/speedtest/exam/client-speedtest。
   (e: 'action', node: Node, cmd: TestCommand): void
 }>()
 

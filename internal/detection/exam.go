@@ -177,18 +177,9 @@ func (d *Detector) ExamStream(ctx context.Context, node *subscription.Node, emit
 	// 第二段:稳定性采样(1Hz 探测 generate_204),独占会话。
 	stages = append(stages, stabilityStage(cfg, realClock(), probe))
 
-	// 第三段:多地域测速。独立节点会话串行测 [基准 + 8 区]。基准行(Cloudflare 就近 POP)为第一行对照。
-	// 真实探针叠加单区(含基准)失败重试(withRegionRetry);探测器工厂失败时走降级段(逐区 error 行),
-	// 不静默跳过、也不发全局 error 打断前端。
-	regions := examRegionsWithBaseline()
-	if rprobe, rerr := d.regionSpeedProbeFactory(node); rerr == nil {
-		stages = append(stages, regionSpeedStage(regions, withRegionRetry(rprobe)))
-	} else {
-		stages = append(stages, regionSpeedErrorStage(regions, rerr))
-	}
-
-	// 第四段:解锁判定(6 目标)。独立节点会话并行判定各目标。真实探针叠加网络类失败重试
+	// 第三段:解锁判定(6 目标)。独立节点会话并行判定各目标。真实探针叠加网络类失败重试
 	// (withUnlockRetry):传输抖动重试一次,判定结论绝不重试;工厂失败时走降级段(逐项 error 行,不重试)。
+	// 注:不再包含多地域测速段,只测出网/延迟稳定性/解锁。
 	if uprobe, uerr := d.unlockProbeFactory(node); uerr == nil {
 		stages = append(stages, unlockStage(DefaultUnlockTargets(), withUnlockRetry(uprobe), unlockSegmentTimeout))
 	} else {

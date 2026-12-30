@@ -172,6 +172,7 @@
             :row="row"
             :detecting="detecting"
             :running-exam-keys="runningExamKeys"
+            :testing-latency-keys="testingLatencyKeys"
             @test="(r: UnifiedNode, cmd: TestCommand) => emit('test', r, cmd)"
             @copy-link="(r: UnifiedNode) => emit('copy-link', r)"
             @show-qr="(r: UnifiedNode) => emit('show-qr', r)"
@@ -239,6 +240,8 @@ const props = withDefaults(
     examSummaries?: Record<string, NodeExamSummary | undefined>
     // 进行中的 exam 任务 key 集合(node_key),用于显示"查看进度"按钮
     runningExamKeys?: Set<string>
+    // 正在测延迟的节点 key 集合
+    testingLatencyKeys?: Set<string>
     // 名称槽位占用的 node_key 集合(issue #98):命中行在名称列加"槽位"标记
     slotKeys?: Set<string>
     // 空态分流:有有效筛选 = 筛选无匹配文案;无 = 池空引导(由装配层用 isActiveCriteria 求值)
@@ -247,6 +250,7 @@ const props = withDefaults(
   {
     examSummaries: () => ({}),
     runningExamKeys: () => new Set(),
+    testingLatencyKeys: () => new Set(),
     slotKeys: () => new Set(),
     hasActiveFilter: false
   }

@@ -152,6 +152,10 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		if s.batchStabilityJobs != nil {
 			cancelled = s.batchStabilityJobs.CancelFor(owner, key)
 		}
+	case "batch_latency":
+		if s.batchLatencyJobs != nil {
+			cancelled = s.batchLatencyJobs.CancelFor(owner, key)
+		}
 	case "batch_speedtest":
 		if s.speedtestJobs != nil {
 			cancelled = s.speedtestJobs.CancelFor(owner, key)
