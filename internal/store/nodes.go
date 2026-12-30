@@ -133,8 +133,8 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			sni, grpc_service_name, region, source, available, latency_ms, position, stale, last_seen,
 			detection_last_check, bandwidth_down, bandwidth_up, bandwidth_check, plugin, plugin_opts,
 			detection_kind, detection_fail_reason, detection_fail_detail, user_id,
-			flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority, clash_opts
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority, clash_opts, insecure
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_key) DO UPDATE SET
 			name = excluded.name,
 			type = excluded.type,
@@ -170,7 +170,8 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			reality_short_id = excluded.reality_short_id,
 			client_fingerprint = excluded.client_fingerprint,
 			grpc_authority = excluded.grpc_authority,
-			clash_opts = excluded.clash_opts
+			clash_opts = excluded.clash_opts,
+			insecure = excluded.insecure
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare upsert: %w", err)
@@ -193,7 +194,7 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			n.Plugin, n.PluginOpts, n.DetectionKind, n.DetectionFailReason, n.DetectionFailDetail,
 			n.UserID,
 			n.Flow, n.RealityPublicKey, n.RealityShortID, n.ClientFingerprint, n.GrpcAuthority,
-			clashOptsJSON,
+			clashOptsJSON, boolToInt(n.Insecure),
 		); err != nil {
 			return fmt.Errorf("upsert node %s: %w", key, err)
 		}
@@ -224,6 +225,34 @@ func decodeClashOpts(raw string) map[string]any {
 	}
 	normalizeJSONNumbers(m)
 	return m
+}
+
+// clashOptsHasSkipCertVerify 报告 ClashOpts 顶层是否显式开启 skip-cert-verify(含下划线/大小写变体)。
+func clashOptsHasSkipCertVerify(opts map[string]any) bool {
+	for k, v := range opts {
+		if strings.ToLower(strings.ReplaceAll(k, "_", "-")) != "skip-cert-verify" {
+			continue
+		}
+		switch tv := v.(type) {
+		case bool:
+			if tv {
+				return true
+			}
+		case int:
+			if tv != 0 {
+				return true
+			}
+		case int64:
+			if tv != 0 {
+				return true
+			}
+		case string:
+			if strings.EqualFold(tv, "true") || tv == "1" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // normalizeJSONNumbers 把 json.Number 还原为整数(int/int64)或浮点数,
@@ -428,7 +457,7 @@ const nodePoolSelect = `SELECT node_key, name, type, server, port, uuid, passwor
 	       sni, grpc_service_name, region, source, available, latency_ms, stale, last_seen,
 	       detection_last_check, bandwidth_down, bandwidth_up, bandwidth_check, plugin, plugin_opts,
 	       detection_kind, detection_fail_reason, detection_fail_detail, user_id,
-	       flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority, clash_opts
+	       flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority, clash_opts, insecure
 		FROM nodes`
 
 // LoadNodePool 读取节点池快照，按 position 排序（stale 节点也返回，由调用方决定过滤）。
@@ -460,7 +489,7 @@ func (s *Store) loadNodePoolQuery(query string, args ...any) ([]*subscription.No
 		var n subscription.Node
 		var nodeKey string
 		var clashOptsJSON string
-		var tls, available, stale int
+		var tls, available, stale, insecure int
 		var lastSeen, detectionLastCheck, bandwidthCheck *string
 		if err := rows.Scan(
 			&nodeKey, &n.Name, &n.Type, &n.Server, &n.Port, &n.UUID, &n.Password, &n.AlterID,
@@ -470,12 +499,13 @@ func (s *Store) loadNodePoolQuery(query string, args ...any) ([]*subscription.No
 			&n.Plugin, &n.PluginOpts, &n.DetectionKind, &n.DetectionFailReason, &n.DetectionFailDetail,
 			&n.UserID,
 			&n.Flow, &n.RealityPublicKey, &n.RealityShortID, &n.ClientFingerprint, &n.GrpcAuthority,
-			&clashOptsJSON,
+			&clashOptsJSON, &insecure,
 		); err != nil {
 			return nil, fmt.Errorf("scan node: %w", err)
 		}
 		n.ClashOpts = decodeClashOpts(clashOptsJSON)
 		n.TLS = tls == 1
+		n.Insecure = insecure == 1
 		n.Available = available == 1
 		n.Stale = stale == 1
 		n.LastSeen = parseTimeOrZero(lastSeen)

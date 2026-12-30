@@ -411,6 +411,11 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 	if err := s.addColumnIfMissing("nodes", "clash_opts", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	// 订阅节点跳过证书校验标记列(035_node_insecure.sql):持久化 skip-cert-verify / insecure=1,
+	// 避免重启后丢失节点原有证书策略;首次加列时从既有 clash_opts 一次性回填。
+	if err := s.addNodeInsecureColumn(); err != nil {
+		return err
+	}
 
 	// 自建节点 SNI + VLESS Reality 参数列(026_self_hosted_reality_params.sql, spec #70):
 	// 机场节点一键转自建的字段底座,与 nodes 快照表 022 同构。
@@ -683,31 +688,96 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 	return s.InitRegionRules()
 }
 
-// addColumnIfMissing 幂等地为已存在的表补充列。用于给旧库加新字段
-// (SQLite 的 CREATE TABLE IF NOT EXISTS 不会修改既有表结构)。
-func (s *Store) addColumnIfMissing(table, column, decl string) error {
+func (s *Store) hasColumn(table, column string) (bool, error) {
 	rows, err := s.db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
-		return fmt.Errorf("inspect %s columns: %w", table, err)
+		return false, fmt.Errorf("inspect %s columns: %w", table, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
-			return err
+			return false, err
 		}
 		if name == column {
-			return nil // 已存在
+			return true, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// addColumnIfMissing 幂等地为已存在的表补充列。用于给旧库加新字段
+// (SQLite 的 CREATE TABLE IF NOT EXISTS 不会修改既有表结构)。
+func (s *Store) addColumnIfMissing(table, column, decl string) error {
+	exists, err := s.hasColumn(table, column)
+	if err != nil {
 		return err
+	}
+	if exists {
+		return nil // 已存在
 	}
 	stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, decl)
 	if _, err := s.db.Exec(stmt); err != nil {
 		return fmt.Errorf("add column %s.%s: %w", table, column, err)
 	}
 	return nil
+}
+
+// addNodeInsecureColumn 为 nodes 表补齐 insecure 列(035),并在首次迁移时从已有
+// clash_opts 的顶层 skip-cert-verify 回填,避免旧库升级重启后丢失该标记。
+func (s *Store) addNodeInsecureColumn() error {
+	exists, err := s.hasColumn("nodes", "insecure")
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE nodes ADD COLUMN insecure INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("add column nodes.insecure: %w", err)
+	}
+	return s.backfillNodeInsecureFromClashOpts()
+}
+
+func (s *Store) backfillNodeInsecureFromClashOpts() error {
+	rows, err := s.db.Query(`SELECT node_key, clash_opts FROM nodes WHERE clash_opts != ''`)
+	if err != nil {
+		return fmt.Errorf("query nodes clash_opts for insecure backfill: %w", err)
+	}
+	var keys []string
+	for rows.Next() {
+		var key, raw string
+		if err := rows.Scan(&key, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if clashOptsHasSkipCertVerify(decodeClashOpts(raw)) {
+			keys = append(keys, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(keys) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin insecure backfill tx: %w", err)
+	}
+	defer tx.Rollback()
+	for _, key := range keys {
+		if _, err := tx.Exec(`UPDATE nodes SET insecure = 1 WHERE node_key = ?`, key); err != nil {
+			return fmt.Errorf("backfill insecure for %s: %w", key, err)
+		}
+	}
+	return tx.Commit()
 }
 
 // applyMigrationFile 读取并执行迁移文件（幂等，支持 CREATE TABLE IF NOT EXISTS）
