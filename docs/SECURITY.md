@@ -347,7 +347,7 @@ ProxyHub 拉取机场订阅和健康检查时，**强制验证 TLS 证书**。�
 - 系统 CA 证书库是最新的（`ca-certificates` 包）
 - 机场订阅 URL 使用有效 HTTPS 证书
 
-**边界说明（`skip-cert-verify` 透传）**:上述红线约束的是 ProxyHub 自己的出站连接（拉订阅、健康检查）。有一种情况生成给终端客户端的订阅配置会带 `skip-cert-verify: true`：机场自己的分享链接里带 `insecure=1` 时，该参数被如实透传到 trojan/anytls 节点配置。这是机场侧参数对终端客户端的忠实传递，不是 ProxyHub 关闭自己的验证——ProxyHub 拉取该机场订阅时仍然完整验证 TLS。是否信任带 `insecure=1` 的机场属于运营决策；如不接受，应拒绝接入该机场而不是由 ProxyHub 静默改写其参数。
+**边界说明（`skip-cert-verify` 透传）**：上述红线约束的是 ProxyHub 自己的出站 HTTPS 连接（拉取机场订阅、以及经节点访问目标 `https://` 探测地址）。若机场节点本身显式携带 `skip-cert-verify: true` 或 `insecure=1`（常见于 IP 直连或自签证书的 HTTP/Trojan/AnyTLS/Hysteria/TUIC 等代理节点），ProxyHub 会在订阅下发和经该节点建立代理隧道探测时如实遵循节点自身的 `skip-cert-verify` 参数；未声明该参数的节点依然强制校验代理端 TLS 证书，且 ProxyHub 拉取机场订阅与访问 `https://` 探测目标时始终完整验证 TLS。是否信任带 `skip-cert-verify: true` / `insecure=1` 的机场节点属于运营决策；如不接受，应拒绝接入该机场或屏蔽对应节点，而不是由 ProxyHub 静默改写其参数。
 
 ### DNS 隐私
 

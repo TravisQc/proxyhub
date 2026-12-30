@@ -36,7 +36,7 @@ func TestMihomoAdapter_ExtendedClashProtocols(t *testing.T) {
 	}
 }
 
-func TestHealthProbeNode_StripsAllTLSBypassVariants(t *testing.T) {
+func TestClashProxy_StripsTLSBypassWhenNotInsecure(t *testing.T) {
 	cases := []struct {
 		name string
 		node *subscription.Node
@@ -44,7 +44,7 @@ func TestHealthProbeNode_StripsAllTLSBypassVariants(t *testing.T) {
 		{
 			name: "top-level underscore and case variants",
 			node: &subscription.Node{
-				Name: "HTTP-TLS", Type: "http", Server: "http.example.com", Port: 443, TLS: true, Insecure: true,
+				Name: "HTTP-TLS", Type: "http", Server: "http.example.com", Port: 443, TLS: true, Insecure: false,
 				ClashOpts: map[string]any{
 					"type":             "http",
 					"server":           "http.example.com",
@@ -57,11 +57,11 @@ func TestHealthProbeNode_StripsAllTLSBypassVariants(t *testing.T) {
 			},
 		},
 		{
-			name: "nested plugin-opts skip-cert-verify with empty sanitized PluginOpts",
+			name: "nested plugin-opts skip-cert-verify",
 			node: &subscription.Node{
 				Name: "SS-PLUGIN", Type: "ss", Server: "ss.example.com", Port: 443,
 				Cipher: "aes-128-gcm", Password: "fixture-password",
-				Plugin: "v2ray-plugin", PluginOpts: "skip-cert-verify=true", Insecure: true,
+				Plugin: "v2ray-plugin", PluginOpts: "mode=websocket;tls", Insecure: false,
 				ClashOpts: map[string]any{
 					"type":   "ss",
 					"server": "ss.example.com",
@@ -75,16 +75,14 @@ func TestHealthProbeNode_StripsAllTLSBypassVariants(t *testing.T) {
 			},
 		},
 		{
-			name: "tuic disable-sni and nested realm-opts",
+			name: "tuic nested realm-opts skip-cert-verify",
 			node: &subscription.Node{
 				Name: "TUIC-01", Type: "tuic", Server: "tuic.example.com", Port: 8446,
-				UUID: "00000000-0000-0000-0000-000000000000", Password: "fixture-password", Insecure: true,
+				UUID: "00000000-0000-0000-0000-000000000000", Password: "fixture-password", Insecure: false,
 				ClashOpts: map[string]any{
-					"type":        "tuic",
-					"server":      "tuic.example.com",
-					"port":        8446,
-					"disable-sni": true,
-					"disable_sni": true,
+					"type":   "tuic",
+					"server": "tuic.example.com",
+					"port":   8446,
 					"realm-opts": map[string]any{
 						"skip-cert-verify": true,
 					},
@@ -93,38 +91,32 @@ func TestHealthProbeNode_StripsAllTLSBypassVariants(t *testing.T) {
 		},
 	}
 
-	var assertNoUnsafeKeys func(t *testing.T, v any)
-	assertNoUnsafeKeys = func(t *testing.T, v any) {
+	var assertNoSkipCertVerify func(t *testing.T, v any)
+	assertNoSkipCertVerify = func(t *testing.T, v any) {
 		t.Helper()
 		switch tv := v.(type) {
 		case map[string]any:
 			for k, val := range tv {
 				norm := strings.ToLower(strings.ReplaceAll(k, "_", "-"))
-				if norm == "skip-cert-verify" || norm == "disable-sni" {
-					t.Errorf("unsafe TLS option %q leaked: %+v", k, tv)
+				if norm == "skip-cert-verify" {
+					t.Errorf("skip-cert-verify option %q leaked when Insecure=false: %+v", k, tv)
 				}
-				assertNoUnsafeKeys(t, val)
+				assertNoSkipCertVerify(t, val)
 			}
 		case []any:
 			for _, elem := range tv {
-				assertNoUnsafeKeys(t, elem)
+				assertNoSkipCertVerify(t, elem)
 			}
 		}
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			probe := healthProbeNode(tc.node)
-			if probe.Insecure {
-				t.Fatal("healthProbeNode must set Insecure=false")
-			}
-			assertNoUnsafeKeys(t, probe.ClashOpts)
-
-			m, err := generator.ClashProxy(probe, probe.Name)
+			m, err := generator.ClashProxy(tc.node, tc.node.Name)
 			if err != nil {
 				t.Fatalf("ClashProxy() error = %v", err)
 			}
-			assertNoUnsafeKeys(t, m)
+			assertNoSkipCertVerify(t, m)
 		})
 	}
 }

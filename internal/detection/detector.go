@@ -469,73 +469,15 @@ func (d *Detector) testReal(ctx context.Context, node *subscription.Node) TestRe
 	return tr
 }
 
-// healthProbeNode 不信任订阅携带的证书校验策略。递归剥离 ClashOpts 中所有层级的
-// skip-cert-verify 与 disable-sni(含下划线/大小写变体),并清理 SS 插件参数里的跳过校验项,
-// 不修改用于订阅下发的原节点。
-func healthProbeNode(node *subscription.Node) *subscription.Node {
-	secure := *node
-	secure.Insecure = false
-	if len(secure.ClashOpts) > 0 {
-		secure.ClashOpts = stripUnsafeTLSOpts(secure.ClashOpts).(map[string]any)
-	}
-	switch strings.ToLower(secure.Plugin) {
-	case "v2ray-plugin":
-		var transport []string
-		for option := range strings.SplitSeq(secure.PluginOpts, ";") {
-			key, _, _ := strings.Cut(option, "=")
-			switch strings.ToLower(key) {
-			case "mode", "host", "path", "tls", "mux", "v2ray-http-upgrade", "v2ray-http-upgrade-fast-open":
-				transport = append(transport, option)
-			}
-		}
-		secure.PluginOpts = strings.Join(transport, ";")
-	case "gost-plugin", "shadow-tls", "restls":
-		var cleaned []string
-		for option := range strings.SplitSeq(secure.PluginOpts, ";") {
-			key, _, _ := strings.Cut(option, "=")
-			norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "_", "-"))
-			if norm == "skip-cert-verify" || norm == "disable-sni" {
-				continue
-			}
-			if option != "" {
-				cleaned = append(cleaned, option)
-			}
-		}
-		secure.PluginOpts = strings.Join(cleaned, ";")
-	}
-	return &secure
-}
-
-// stripUnsafeTLSOpts 递归深拷贝 ClashOpts 并剔除所有变体形式的 skip-cert-verify 与 disable-sni。
-func stripUnsafeTLSOpts(v any) any {
-	switch tv := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(tv))
-		for k, val := range tv {
-			norm := strings.ToLower(strings.ReplaceAll(k, "_", "-"))
-			if norm == "skip-cert-verify" || norm == "disable-sni" {
-				continue
-			}
-			out[k] = stripUnsafeTLSOpts(val)
-		}
-		return out
-	case []any:
-		out := make([]any, len(tv))
-		for i, elem := range tv {
-			out[i] = stripUnsafeTLSOpts(elem)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
 // TestHealthTarget 仅执行健康检查第二阶段。调用方已做 quick,不再 TCP 快筛。
 // 与固定要求 204 的即时 real 不同,用户配置的普通网页允许 2xx/3xx。
+// 节点若自身显式声明 Insecure(skip-cert-verify: true / insecure=1),与即时测试/订阅透传一致
+// 遵循节点自身的代理层证书策略;未声明时由 generator.ClashProxy 严格剥离所有 skip-cert-verify 变体,
+// 强制校验代理端 TLS 证书。发往 testURL 的目标请求始终强制验证 TLS 证书。
 func (d *Detector) TestHealthTarget(ctx context.Context, node *subscription.Node, testURL string) TestResult {
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
-	adapter, err := d.newProxyAdapter(healthProbeNode(node))
+	adapter, err := d.newProxyAdapter(node)
 	if err != nil {
 		return TestResult{Mode: "real", FailReason: FailReasonProtocol, Error: "create proxy adapter failed"}
 	}
