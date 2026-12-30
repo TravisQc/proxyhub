@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -16,18 +17,19 @@ import (
 
 // handleSetup 系统初始化
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
-	// 初始化等于接管管理员账号,必须先过调用方闸门:
-	// 本地直连(无转发头的 loopback)或经受信反代解析出的本地客户端可信;
-	// 其余调用方必须出示 server.setup_token(PROXYHUB_SETUP_TOKEN)。
-	// 否则直接暴露 0.0.0.0 的部署里,先到者即可抢走管理员账号。
+	// 默认允许通过网页直接初始化（不再要求本地直连）；
+	// 仅当显式配置了 server.setup_token（PROXYHUB_SETUP_TOKEN）时校验 X-Setup-Token。
 	if !s.setupCallerAllowed(r) {
-		http.Error(w, "setup requires a local connection or a valid setup token", http.StatusForbidden)
+		http.Error(w, "setup requires a valid setup token", http.StatusForbidden)
 		return
 	}
 
-	// 检查是否已初始化
-	initialized, _ := s.st.IsSystemInitialized()
-	if initialized {
+	// 快速拒绝已初始化的实例（避免对无效请求跑 bcrypt）
+	if initialized, err := s.st.IsSystemInitialized(); err != nil {
+		s.logger.Error("check initialized failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	} else if initialized {
 		http.Error(w, "system already initialized", http.StatusBadRequest)
 		return
 	}
@@ -40,14 +42,21 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 			BanDuration  string `json:"ban_duration"`
 		} `json:"security"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
 
-	// 验证用户名：非空，且禁止使用高敏感蜜罐账号（admin/root 等）
+	// 验证用户名：去除首尾空白、非空、长度不超过 64（与 store.validateUsername 对齐），
+	// 且禁止使用高敏感蜜罐账号（admin/root 等）
+	req.Username = strings.TrimSpace(req.Username)
 	if req.Username == "" {
 		http.Error(w, "username is required", http.StatusBadRequest)
+		return
+	}
+	if len(req.Username) > 64 {
+		http.Error(w, "username is too long", http.StatusBadRequest)
 		return
 	}
 	if isHoneypotUsername(req.Username) {
@@ -56,6 +65,10 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Password) < 12 {
 		http.Error(w, "password must be at least 12 characters", http.StatusBadRequest)
+		return
+	}
+	if len(req.Password) > 72 {
+		http.Error(w, "password must be at most 72 bytes", http.StatusBadRequest)
 		return
 	}
 
@@ -74,6 +87,19 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	banDuration := req.Security.BanDuration
 	if banDuration == "" {
 		banDuration = defaultBanDuration.String()
+	}
+
+	// 串行化最终的检查与落库，防止并发初始化请求重复创建管理员。
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
+
+	if initialized, err := s.st.IsSystemInitialized(); err != nil {
+		s.logger.Error("check initialized failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	} else if initialized {
+		http.Error(w, "system already initialized", http.StatusBadRequest)
+		return
 	}
 
 	// 保存配置
@@ -125,8 +151,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.logger.Info("system initialized", "username", req.Username)
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 // handleListAirports 列出机场(ticket 07:按当前用户视角过滤)。

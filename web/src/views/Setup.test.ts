@@ -65,6 +65,14 @@ const ElButtonStub = defineComponent({
   }
 })
 
+const ElResultStub = defineComponent({
+  name: 'ElResult',
+  props: { title: { type: String, default: '' } },
+  setup(props, { slots }) {
+    return () => h('div', { class: 'ElResult-stub' }, [props.title, slots['sub-title']?.()])
+  }
+})
+
 const mountView = () =>
   mount(Setup, {
     global: {
@@ -76,7 +84,7 @@ const mountView = () =>
         'el-form-item': SimpleSlotStub('ElFormItem'),
         'el-input': ElInputStub,
         'el-input-number': SimpleSlotStub('ElInputNumber'),
-        'el-result': SimpleSlotStub('ElResult'),
+        'el-result': ElResultStub,
         'el-button': ElButtonStub
       }
     }
@@ -107,30 +115,41 @@ describe('Setup 初始化守卫', () => {
     expect(routerReplace).toHaveBeenCalledWith('/login')
   })
 
-  it('未初始化时停留在向导页，不跳转', async () => {
+  it('未初始化时直接展示管理员创建向导，不限制来源并可直接提交创建', async () => {
     vi.mocked(getStatus).mockResolvedValue({ initialized: false })
+    vi.mocked(client.post).mockResolvedValue({ ok: true })
 
     const wrapper = mountView()
     await flushPromises()
 
     expect(routerReplace).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('请通过本机连接创建管理员')
     expect(wrapper.findAll('.el-input-stub')).toHaveLength(3)
-  })
 
-  it('远程连接展示 SSH 引导，不要求在公网输入密码', async () => {
-    vi.mocked(getStatus).mockResolvedValue({ initialized: false, setup_local: false })
-    const wrapper = mountView()
+    await reachSecurityStep(wrapper)
+    const buttons = wrapper.findAll('.el-button-stub')
+    await buttons[1].trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('ssh -N -L 18080:127.0.0.1:')
-    expect(wrapper.text()).toContain('http://127.0.0.1:18080/setup')
-    expect(wrapper.findAll('input')).toHaveLength(0)
-    expect(client.post).not.toHaveBeenCalled()
+
+    expect(vi.mocked(client.post)).toHaveBeenCalledWith(
+      '/setup',
+      {
+        username: 'alice',
+        password: 'example-pass-123',
+        security: {
+          ban_threshold: 5,
+          ban_duration: '1h'
+        }
+      },
+      { skipErrorToast: true }
+    )
+    expect(wrapper.text()).toContain('初始化完成')
   })
 
   it('状态不可用时显示重试，不显示账号输入框', async () => {
     vi.mocked(getStatus)
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValue({ initialized: false, setup_local: true })
+      .mockResolvedValue({ initialized: false })
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.text()).toContain('重新检查')
@@ -190,7 +209,7 @@ describe('Setup 初始化守卫', () => {
     expect(routerReplace).not.toHaveBeenCalled()
   })
 
-  it('初始化被拒绝时显示安全连接方法', async () => {
+  it('服务端显式配置 setup_token 返回 403 时给出明确提示', async () => {
     vi.mocked(getStatus).mockResolvedValue({ initialized: false })
     vi.mocked(client.post).mockRejectedValue({ response: { status: 403 } })
     const wrapper = mountView()
@@ -198,7 +217,10 @@ describe('Setup 初始化守卫', () => {
     await reachSecurityStep(wrapper)
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('SSH')
+    expect(ElMessage.error).toHaveBeenCalledWith(
+      '服务端已配置初始化令牌（setup_token），请通过 X-Setup-Token 或移除该配置后再初始化'
+    )
+    expect(wrapper.text()).not.toContain('ssh -N -L')
     expect(routerReplace).not.toHaveBeenCalled()
   })
 

@@ -3,7 +3,6 @@ import client from './client'
 
 export interface SystemStatus {
   initialized: boolean
-  setup_local?: boolean
   version?: string
   build_time?: string
 }

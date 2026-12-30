@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -132,6 +133,9 @@ type Server struct {
 	// guard does not read the DB on every /sub request. Invalidated on
 	// settings save.
 	pullRateThreshold *cachedThreshold
+	// setupMu serializes the check-and-initialize critical section in
+	// handleSetup so concurrent web setup requests cannot create two admins.
+	setupMu sync.Mutex
 	// version/buildTime are the build-stamped release identity, wired via
 	// SetVersion by main and self-reported by /api/status. Empty in tests.
 	version   string
@@ -895,16 +899,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	status := map[string]any{
+	writeJSON(w, map[string]any{
 		"initialized": initialized,
 		"version":     s.version,
 		"build_time":  s.buildTime,
-	}
-	if !initialized {
-		// 仅用于展示向导或本地连接说明,实际提交仍由 setupCallerAllowed 独立校验。
-		status["setup_local"] = isDirectLoopback(r)
-	}
-	writeJSON(w, status)
+	})
 }
 
 // SetVersion injects the build-stamped release identity (see -ldflags -X in
@@ -1025,25 +1024,21 @@ func isDirectLoopback(r *http.Request) bool {
 	return r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
 }
 
-// setupCallerAllowed 判定 /api/setup 调用方是否可信(首次推送安全审查 C2):
-//  1. 本地直连(无转发头的 loopback)——本地开发、回环绑定的 Docker 部署;
-//  2. 出示 server.setup_token(常数时间比较,仅经 X-Setup-Token 头)——
-//     远程 bootstrap 的显式凭证。
-//
-// 不接受"经代理解析出 loopback"的调用方:trusted_proxies 允许运营商声明
-// 任意受信代理,而追加式代理(nginx 默认)会让伪造的 XFF: 127.0.0.1 解析成
-// 本机——闸门不能以代理的头卫生为前提。token 已覆盖合法的远程初始化场景。
-// token 不走 query 参数:URL 会进 Caddy access log 与 Referer(规则 G)。
+// setupCallerAllowed 判定 /api/setup 调用方是否允许执行首次初始化。
+// 默认（未配置 server.setup_token）不再要求本地直连，允许直接通过网页创建管理员账户；
+// 若运维显式配置了 server.setup_token（或环境变量 PROXYHUB_SETUP_TOKEN），
+// 则仅放行无转发头的本地直连，或经 X-Setup-Token 头出示匹配 token 的调用方
+// （常数时间比较；不接受 query 参数，避免凭据进入代理 access log 与 Referer）。
 func (s *Server) setupCallerAllowed(r *http.Request) bool {
-	if isDirectLoopback(r) {
-		return true
-	}
 	token := ""
 	if s.cfg != nil {
 		token = s.cfg.Server.SetupToken
 	}
 	if token == "" {
-		return false
+		return true
+	}
+	if isDirectLoopback(r) {
+		return true
 	}
 	provided := r.Header.Get("X-Setup-Token")
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1

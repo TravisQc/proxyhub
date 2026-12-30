@@ -70,23 +70,27 @@ func TestStatusFirstRunAccess(t *testing.T) {
 	h := srv.Handler()
 	for _, tc := range []struct {
 		peer, forwarded string
-		local           bool
 	}{
-		{"127.0.0.1:1234", "", true},
-		{"203.0.113.1:1234", "", false},
-		{"127.0.0.1:1234", "203.0.113.1", false},
+		{"127.0.0.1:1234", ""},
+		{"203.0.113.1:1234", ""},
+		{"127.0.0.1:1234", "203.0.113.1"},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
 		r.RemoteAddr = tc.peer
-		r.Header.Set("X-Forwarded-For", tc.forwarded)
+		if tc.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		var body struct {
-			Initialized bool  `json:"initialized"`
-			Local       *bool `json:"setup_local"`
+		var body map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("peer=%s forwarded=%q: invalid status %s", tc.peer, tc.forwarded, w.Body.String())
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Initialized || body.Local == nil || *body.Local != tc.local {
-			t.Fatalf("peer=%s forwarded=%q: unexpected status %s", tc.peer, tc.forwarded, w.Body.String())
+		if body["initialized"] != false {
+			t.Fatalf("peer=%s forwarded=%q: initialized = %v, want false", tc.peer, tc.forwarded, body["initialized"])
+		}
+		if _, exists := body["setup_local"]; exists {
+			t.Fatalf("peer=%s forwarded=%q: unexpected setup_local field in %s", tc.peer, tc.forwarded, w.Body.String())
 		}
 		if w.Header().Get("Cache-Control") != "no-store" {
 			t.Error("setup status must not be cached across clients or initialization")

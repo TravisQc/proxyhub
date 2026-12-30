@@ -11,10 +11,9 @@ import (
 	"github.com/taliove/proxyhub/internal/store"
 )
 
-// End-to-end pins for the first-push security review C1/C2 fixes:
+// End-to-end pins for the first-push security review C1 fixes:
 // a forwarded 127.0.0.1 is caller-controlled and must never unlock any
-// loopback exemption (IP2Ban, honeypot, captcha, IP deny list), and
-// /api/setup must not be claimable by a remote caller.
+// loopback exemption (IP2Ban, honeypot, captcha, IP deny list).
 
 // doLoginFrom issues a login request with an explicit peer address and
 // optional forwarding headers, so tests can emulate both direct clients and
@@ -98,7 +97,7 @@ func TestLogin_BruteForceForwardedLoopbackBanned(t *testing.T) {
 	}
 }
 
-// TestSetup_RemoteCallerRejected (C2): see setup_gate_test.go.
+// Setup caller policy tests live in setup_gate_test.go.
 
 // TestIPFilter_ForwardedLoopbackNotExempt (C1): a global deny rule now also
 // matches a forwarded 127.0.0.1 - the store no longer special-cases loopback,

@@ -252,8 +252,7 @@ func testStore(t *testing.T) *store.Store {
 	return st
 }
 
-// doSetup 走一遍初始化向导。/api/setup 只接受本地直连(或 setup token),
-// 测试从 loopback 直连发出,与真实本地部署一致。
+// doSetup 走一遍初始化向导。
 func doSetup(t *testing.T, h http.Handler, username, password string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
