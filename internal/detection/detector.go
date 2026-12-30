@@ -228,8 +228,8 @@ loop:
 
 // detectNode 检测单个节点对所有目标(串行,复用 adapter)
 func (d *Detector) detectNode(ctx context.Context, node *subscription.Node, targets []Target) []Result {
-	// 第一级:TCP 快筛
-	if !d.tcpQuickCheck(ctx, node) {
+	// 第一级:TCP 快筛(UDP 协议如 hysteria/hysteria2/tuic/wireguard 跳过 TCP 探测,直接走 mihomo 代理)
+	if !IsUDPProtocol(node.Type) && !d.tcpQuickCheck(ctx, node) {
 		// TCP 不通,所有目标标记为不可用
 		results := make([]Result, len(targets))
 		for i, t := range targets {
@@ -401,7 +401,21 @@ func (d *Detector) TestNode(ctx context.Context, node *subscription.Node, mode s
 	}
 }
 
+// IsUDPProtocol 报告节点协议是否基于 UDP/QUIC(无 TCP 监听端口,不能先做 TCP 快筛)。
+func IsUDPProtocol(nodeType string) bool {
+	switch strings.ToLower(nodeType) {
+	case "hysteria", "hysteria2", "tuic", "wireguard", "masque", "shadowquic":
+		return true
+	default:
+		return false
+	}
+}
+
 func (d *Detector) testQuick(ctx context.Context, node *subscription.Node) TestResult {
+	// UDP 协议没有 TCP 端口,直接走真实代理延迟测试。
+	if IsUDPProtocol(node.Type) {
+		return d.testReal(ctx, node)
+	}
 	start := time.Now()
 	if err := d.tcpQuickCheckErr(ctx, node); err != nil {
 		return TestResult{
@@ -418,39 +432,54 @@ func (d *Detector) testQuick(ctx context.Context, node *subscription.Node) TestR
 }
 
 func (d *Detector) testReal(ctx context.Context, node *subscription.Node) TestResult {
-	if err := d.tcpQuickCheckErr(ctx, node); err != nil {
-		return TestResult{
-			Available: false, Mode: "real",
-			Error:      fmt.Sprintf("TCP connection failed: %v", err),
-			FailReason: ClassifyFailure(err),
+	if !IsUDPProtocol(node.Type) {
+		if err := d.tcpQuickCheckErr(ctx, node); err != nil {
+			reason := ClassifyFailure(err)
+			return TestResult{
+				Available: false, Mode: "real",
+				Error:      "TCP connection failed: " + reason,
+				FailReason: reason,
+			}
 		}
 	}
 	adapter, err := d.newProxyAdapter(node)
 	if err != nil {
+		// 不透传底层 mihomo 解析错误,防止 ClashOpts 里的凭证/UUID/密钥泄露到 node_health 或 /api/nodes。
 		return TestResult{
 			Available: false, Mode: "real",
-			Error:      fmt.Sprintf("create proxy adapter: %v", err),
+			Error:      "create proxy adapter failed",
 			FailReason: FailReasonProtocol,
 		}
 	}
+	defer adapter.proxy.Close()
 	res := d.detectTarget(ctx, adapter, node, connectivityTarget)
-	tr := TestResult{Available: res.Available, Latency: res.Latency, Mode: "real", Error: res.Error}
+	tr := TestResult{Available: res.Available, Latency: res.Latency, Mode: "real"}
 	if !res.Available {
-		// 优先结构化底层错误分类;无 cause(判定类失败)退化到文本分类
+		// 优先结构化底层错误分类;无 cause(判定类失败)退化到文本分类,且仅输出脱敏后的原因。
 		tr.FailReason = ClassifyFailure(res.cause)
 		if tr.FailReason == "" {
 			tr.FailReason = ClassifyFailureText(res.Error)
+		}
+		if res.cause != nil {
+			tr.Error = "request failed: " + tr.FailReason
+		} else {
+			tr.Error = res.Error
 		}
 	}
 	return tr
 }
 
-// healthProbeNode 不信任订阅携带的证书校验策略。SS 插件的 TLS 选项独立于节点,
-// 只保留已支持的传输参数,不修改用于订阅下发的原节点。
+// healthProbeNode 不信任订阅携带的证书校验策略。递归剥离 ClashOpts 中所有层级的
+// skip-cert-verify 与 disable-sni(含下划线/大小写变体),并清理 SS 插件参数里的跳过校验项,
+// 不修改用于订阅下发的原节点。
 func healthProbeNode(node *subscription.Node) *subscription.Node {
 	secure := *node
 	secure.Insecure = false
-	if secure.Plugin == "v2ray-plugin" {
+	if len(secure.ClashOpts) > 0 {
+		secure.ClashOpts = stripUnsafeTLSOpts(secure.ClashOpts).(map[string]any)
+	}
+	switch strings.ToLower(secure.Plugin) {
+	case "v2ray-plugin":
 		var transport []string
 		for option := range strings.SplitSeq(secure.PluginOpts, ";") {
 			key, _, _ := strings.Cut(option, "=")
@@ -460,8 +489,45 @@ func healthProbeNode(node *subscription.Node) *subscription.Node {
 			}
 		}
 		secure.PluginOpts = strings.Join(transport, ";")
+	case "gost-plugin", "shadow-tls", "restls":
+		var cleaned []string
+		for option := range strings.SplitSeq(secure.PluginOpts, ";") {
+			key, _, _ := strings.Cut(option, "=")
+			norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "_", "-"))
+			if norm == "skip-cert-verify" || norm == "disable-sni" {
+				continue
+			}
+			if option != "" {
+				cleaned = append(cleaned, option)
+			}
+		}
+		secure.PluginOpts = strings.Join(cleaned, ";")
 	}
 	return &secure
+}
+
+// stripUnsafeTLSOpts 递归深拷贝 ClashOpts 并剔除所有变体形式的 skip-cert-verify 与 disable-sni。
+func stripUnsafeTLSOpts(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			norm := strings.ToLower(strings.ReplaceAll(k, "_", "-"))
+			if norm == "skip-cert-verify" || norm == "disable-sni" {
+				continue
+			}
+			out[k] = stripUnsafeTLSOpts(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			out[i] = stripUnsafeTLSOpts(elem)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // TestHealthTarget 仅执行健康检查第二阶段。调用方已做 quick,不再 TCP 快筛。

@@ -23,10 +23,26 @@ func uniqueName(name string, seen map[string]int) string {
 // clashProxy 将节点转换为 Clash proxy 配置
 // ClashProxy 将 Node 转换为 Clash 配置 map(供订阅生成和检测使用)
 func ClashProxy(node *subscription.Node, name string) (map[string]any, error) {
-	base := map[string]any{
-		"name":   name,
-		"server": node.Server,
-		"port":   node.Port,
+	base := make(map[string]any, len(node.ClashOpts)+8)
+	// 若节点来自 Clash YAML 且保留了完整参数,先深拷贝透传全部扩展字段(如 ws-opts/obfs/
+	// alpn/username/auth-str 等),避免后续清理改动原 node.ClashOpts。
+	for k, v := range node.ClashOpts {
+		if k == "name" || v == nil {
+			continue
+		}
+		base[k] = cloneClashValue(v)
+	}
+	base["name"] = name
+	base["server"] = node.Server
+	base["port"] = node.Port
+
+	// skip-cert-verify 统一以 node.Insecure 为准:无论顶层还是嵌套子表(plugin-opts/
+	// obfs-opts/realm-opts/xhttp-opts 等),以及下划线/大小写变体(skip_cert_verify),
+	// 当 node.Insecure==false 时一律递归剥离,防止绕过 TLS 证书校验。
+	if node.Insecure {
+		base["skip-cert-verify"] = true
+	} else {
+		stripNormalizedKeys(base, "skip-cert-verify")
 	}
 
 	switch node.Type {
@@ -116,18 +132,12 @@ func ClashProxy(node *subscription.Node, name string) (map[string]any, error) {
 		if node.SNI != "" {
 			base["sni"] = node.SNI
 		}
-		if node.Insecure {
-			base["skip-cert-verify"] = true
-		}
 	case "anytls":
 		// AnyTLS 由 Clash.Meta/mihomo 支持；password 承载凭据，始终基于 TLS
 		base["type"] = "anytls"
 		base["password"] = node.Password
 		if node.SNI != "" {
 			base["sni"] = node.SNI
-		}
-		if node.Insecure {
-			base["skip-cert-verify"] = true
 		}
 	case "ss":
 		base["type"] = "ss"
@@ -137,8 +147,67 @@ func ClashProxy(node *subscription.Node, name string) (map[string]any, error) {
 		if node.Plugin != "" {
 			plugin, opts := clashSSPlugin(node.Plugin, node.PluginOpts)
 			base["plugin"] = plugin
+			stripNormalizedKeysTopLevel(base, "plugin-opts")
 			if len(opts) > 0 {
 				base["plugin-opts"] = opts
+			}
+		}
+	case "http", "socks5":
+		base["type"] = node.Type
+		if node.TLS {
+			base["tls"] = true
+		}
+		if node.SNI != "" {
+			base["sni"] = node.SNI
+		}
+		if node.Password != "" {
+			if _, ok := base["password"]; !ok {
+				base["password"] = node.Password
+			}
+		}
+	case "hysteria":
+		base["type"] = "hysteria"
+		if node.SNI != "" {
+			if _, ok := base["sni"]; !ok {
+				base["sni"] = node.SNI
+			}
+		}
+		if node.Password != "" {
+			if _, hasAuth := base["auth-str"]; !hasAuth {
+				if _, hasAuthUnder := base["auth_str"]; !hasAuthUnder {
+					base["auth-str"] = node.Password
+				}
+			}
+		}
+	case "hysteria2":
+		base["type"] = "hysteria2"
+		if node.Password != "" {
+			base["password"] = node.Password
+		}
+		if node.SNI != "" {
+			base["sni"] = node.SNI
+		}
+	case "tuic":
+		base["type"] = "tuic"
+		if node.UUID != "" {
+			base["uuid"] = node.UUID
+		}
+		if node.Password != "" {
+			base["password"] = node.Password
+		}
+		if node.SNI != "" {
+			base["sni"] = node.SNI
+		}
+	case "ssr", "wireguard", "snell", "ssh", "mieru", "shadowquic", "sudoku", "masque", "trusttunnel", "openvpn":
+		base["type"] = node.Type
+		if node.Password != "" {
+			if _, ok := base["password"]; !ok {
+				base["password"] = node.Password
+			}
+		}
+		if node.SNI != "" {
+			if _, ok := base["sni"]; !ok {
+				base["sni"] = node.SNI
 			}
 		}
 	default:
@@ -146,6 +215,54 @@ func ClashProxy(node *subscription.Node, name string) (map[string]any, error) {
 	}
 
 	return base, nil
+}
+
+func normalizeClashOptKey(k string) string {
+	return strings.ToLower(strings.ReplaceAll(k, "_", "-"))
+}
+
+func cloneClashValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			out[k] = cloneClashValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			out[i] = cloneClashValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func stripNormalizedKeysTopLevel(m map[string]any, target string) {
+	for k := range m {
+		if normalizeClashOptKey(k) == target {
+			delete(m, k)
+		}
+	}
+}
+
+func stripNormalizedKeys(v any, target string) {
+	switch tv := v.(type) {
+	case map[string]any:
+		for k, val := range tv {
+			if normalizeClashOptKey(k) == target {
+				delete(tv, k)
+				continue
+			}
+			stripNormalizedKeys(val, target)
+		}
+	case []any:
+		for _, elem := range tv {
+			stripNormalizedKeys(elem, target)
+		}
+	}
 }
 
 // clashSSPlugin 把 SIP002 plugin 串映射为 Clash 的 plugin/plugin-opts。

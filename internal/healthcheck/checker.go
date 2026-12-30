@@ -68,23 +68,30 @@ func (c *Checker) CheckAll(ctx context.Context, nodes []*subscription.Node) []*R
 	return results
 }
 
-// Check 检查单个节点（延迟测速 + 真实请求测试）
+// Check 检查单个节点（延迟测试 + 真实请求测试）
 func (c *Checker) Check(ctx context.Context, node *subscription.Node) *Result {
-	quick := c.detector.TestNode(ctx, node, "quick")
-	result := &Result{Node: node, Latency: quick.Latency}
+	result := &Result{Node: node}
 	defer func() { result.CheckedAt = time.Now() }()
-	if !quick.Available {
-		// TCP 原始错误可能含 DoH URL 等配置,仅保留阶段、直连标记和分类。
-		detail := quick.FailReason
-		if strings.Contains(quick.Error, "direct egress") {
-			detail = "direct egress: " + detail
+
+	if !detection.IsUDPProtocol(node.Type) {
+		quick := c.detector.TestNode(ctx, node, "quick")
+		result.Latency = quick.Latency
+		if !quick.Available {
+			// TCP 原始错误可能含 DoH URL 等配置,仅保留阶段、直连标记和分类。
+			detail := quick.FailReason
+			if strings.Contains(quick.Error, "direct egress") {
+				detail = "direct egress: " + detail
+			}
+			return result.failed(ctx, "latency check", quick.FailReason, detail)
 		}
-		return result.failed(ctx, "latency check", quick.FailReason, detail)
 	}
 
 	result.RealChecked = true
 	real := c.detector.TestHealthTarget(ctx, node, c.testURL)
 	result.RealLatency = real.Latency
+	if detection.IsUDPProtocol(node.Type) {
+		result.Latency = real.Latency
+	}
 	if !real.Available {
 		return result.failed(ctx, "real request", real.FailReason, real.Error)
 	}

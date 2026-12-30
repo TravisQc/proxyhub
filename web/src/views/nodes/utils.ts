@@ -4,7 +4,20 @@ import type { Node } from '@/types'
 // 与后端 subscription.SourceSelfHosted 保持一致
 export const SELF_HOSTED = 'self-hosted'
 
-export const NODE_TYPES = ['vmess', 'vless', 'trojan', 'ss', 'hysteria2', 'anytls']
+export const NODE_TYPES = [
+  'vmess',
+  'vless',
+  'trojan',
+  'ss',
+  'ssr',
+  'anytls',
+  'http',
+  'socks5',
+  'hysteria',
+  'hysteria2',
+  'tuic',
+  'wireguard'
+]
 
 export const isSelfHosted = (row: Node): boolean => row.source === SELF_HOSTED
 

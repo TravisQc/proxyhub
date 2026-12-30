@@ -292,14 +292,14 @@ func TestParseWithStats_ClashYAML_Grpc(t *testing.T) {
 	}
 }
 
-// 验收:未知 type(hysteria2)跳过并计入解析失败,其余节点正常导入。
+// 验收:未知 type(unknown-proto)跳过并计入解析失败,其余节点正常导入。
 func TestParseWithStats_ClashYAML_UnknownTypeSkipped(t *testing.T) {
 	content := `proxies:
-  - name: "HY2-01"
-    type: hysteria2
-    server: hy2.example.com
+  - name: "UNKNOWN-01"
+    type: unknown-proto
+    server: unknown.example.com
     port: 443
-    password: hy2-password
+    password: test-password
   - name: "VLESS-01"
     type: vless
     server: vless.example.com
@@ -309,7 +309,7 @@ func TestParseWithStats_ClashYAML_UnknownTypeSkipped(t *testing.T) {
 	result := ParseWithStats(content, "test")
 
 	if len(result.Nodes) != 1 {
-		t.Fatalf("Nodes count = %d, want 1 (hysteria2 跳过)", len(result.Nodes))
+		t.Fatalf("Nodes count = %d, want 1 (unknown-proto 跳过)", len(result.Nodes))
 	}
 	if result.Nodes[0].Name != "VLESS-01" {
 		t.Errorf("Nodes[0].Name = %q, want VLESS-01", result.Nodes[0].Name)
@@ -320,19 +320,19 @@ func TestParseWithStats_ClashYAML_UnknownTypeSkipped(t *testing.T) {
 	if result.TotalLines != 2 {
 		t.Errorf("TotalLines = %d, want 2", result.TotalLines)
 	}
-	if len(result.Failures) != 1 || !strings.Contains(result.Failures[0].Reason, "hysteria2") {
-		t.Errorf("Failures = %+v, want 1 entry mentioning hysteria2", result.Failures)
+	if len(result.Failures) != 1 || !strings.Contains(result.Failures[0].Reason, "unknown-proto") {
+		t.Errorf("Failures = %+v, want 1 entry mentioning unknown-proto", result.Failures)
 	}
 }
 
 // 验收:全部节点无法解析时 0 节点(调用方据此报 "no valid nodes found")。
 func TestParseWithStats_ClashYAML_AllUnknown(t *testing.T) {
 	content := `proxies:
-  - name: "HY2-01"
-    type: hysteria2
-    server: hy2.example.com
+  - name: "UNKNOWN-01"
+    type: unknown-proto
+    server: unknown.example.com
     port: 443
-    password: hy2-password
+    password: test-password
 `
 	result := ParseWithStats(content, "test")
 
@@ -342,10 +342,66 @@ func TestParseWithStats_ClashYAML_AllUnknown(t *testing.T) {
 	if result.ParseFailures != 1 || result.TotalLines != 1 {
 		t.Errorf("ParseFailures=%d TotalLines=%d, want 1/1", result.ParseFailures, result.TotalLines)
 	}
-	// Line 必须是原文真实行号(hysteria2 项在第 2 行),不是 proxies 数组下标
+	// Line 必须是原文真实行号(unknown-proto 项在第 2 行),不是 proxies 数组下标
 	// (check 评审 M1:手动粘贴入口前端按编辑器行号展示失败明细)。
 	if len(result.Failures) != 1 || result.Failures[0].Line != 2 {
 		t.Errorf("Failures = %+v, want 1 条且 Line=2(原文行号)", result.Failures)
+	}
+}
+
+// 验收:http / socks5 / hysteria / hysteria2 / tuic 及 "CF官方优选" 等节点全部正常解析,
+// 并保留清洗后的 ClashOpts(剔除 name 与 nil 值)。
+func TestParseWithStats_ClashYAML_ExtendedProtocolsAndCFName(t *testing.T) {
+	content := `proxies:
+  - {"name":"NL031","password":null,"port":23856,"server":"http.example.com","skip-cert-verify":true,"sni":"http.example.com","tls":true,"type":"http","username":null}
+  - {"name":"SOCKS-01","type":"socks5","server":"socks.example.com","port":1080,"username":"user1","password":"pw1"}
+  - {"name":"HY1-01","type":"hysteria","server":"hy1.example.com","port":35678,"auth-str":"hy1-auth","sni":"hy1.example.com","up":"100","down":"100","alpn":["h3"],"skip-cert-verify":true}
+  - {"name":"HY2-01","type":"hysteria2","server":"hy2.example.com","port":443,"password":"hy2-pw","sni":"hy2.example.com","obfs":"salamander","obfs-password":"obfs-pw"}
+  - {"name":"TUIC-01","type":"tuic","server":"tuic.example.com","port":8446,"uuid":"00000000-0000-0000-0000-000000000000","password":"tuic-pw","version":5,"sni":"tuic.example.com"}
+  - {"name":"CF官方优选11","type":"vless","server":"cf.example.com","port":443,"uuid":"00000000-0000-0000-0000-000000000000","tls":true,"servername":"cf.example.com","network":"ws","ws-opts":{"path":"/","headers":{"Host":"cf.example.com"}}}
+`
+	result := ParseWithStats(content, "clash-ext")
+	if result.ParseFailures != 0 {
+		t.Fatalf("ParseFailures = %d (%+v), want 0", result.ParseFailures, result.Failures)
+	}
+	if len(result.Nodes) != 6 {
+		t.Fatalf("Nodes count = %d, want 6", len(result.Nodes))
+	}
+
+	httpNode := findNodeByName(t, result.Nodes, "NL031")
+	if httpNode.Type != "http" || !httpNode.TLS || !httpNode.Insecure || httpNode.SNI != "http.example.com" {
+		t.Errorf("http node mismatch: %+v", httpNode)
+	}
+	if _, hasNilPw := httpNode.ClashOpts["password"]; hasNilPw {
+		t.Errorf("ClashOpts should strip nil password, got %+v", httpNode.ClashOpts)
+	}
+	if _, hasName := httpNode.ClashOpts["name"]; hasName {
+		t.Errorf("ClashOpts should not store name")
+	}
+
+	socksNode := findNodeByName(t, result.Nodes, "SOCKS-01")
+	if socksNode.Type != "socks5" || socksNode.ClashOpts["username"] != "user1" {
+		t.Errorf("socks5 node mismatch: %+v", socksNode)
+	}
+
+	hy1Node := findNodeByName(t, result.Nodes, "HY1-01")
+	if hy1Node.Type != "hysteria" || hy1Node.Password != "hy1-auth" || !hy1Node.TLS {
+		t.Errorf("hysteria node mismatch: %+v", hy1Node)
+	}
+
+	hy2Node := findNodeByName(t, result.Nodes, "HY2-01")
+	if hy2Node.Type != "hysteria2" || hy2Node.Password != "hy2-pw" || hy2Node.ClashOpts["obfs"] != "salamander" {
+		t.Errorf("hysteria2 node mismatch: %+v", hy2Node)
+	}
+
+	tuicNode := findNodeByName(t, result.Nodes, "TUIC-01")
+	if tuicNode.Type != "tuic" || tuicNode.UUID != "00000000-0000-0000-0000-000000000000" || tuicNode.Password != "tuic-pw" {
+		t.Errorf("tuic node mismatch: %+v", tuicNode)
+	}
+
+	cfNode := findNodeByName(t, result.Nodes, "CF官方优选11")
+	if cfNode.Type != "vless" || cfNode.Network != "ws" || cfNode.ClashOpts["ws-opts"] == nil {
+		t.Errorf("CF vless ws node mismatch: %+v", cfNode)
 	}
 }
 

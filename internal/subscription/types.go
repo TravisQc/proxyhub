@@ -28,7 +28,7 @@ const (
 type Node struct {
 	// 基本信息
 	Name   string `json:"name"`
-	Type   string `json:"type"` // vmess, vless, trojan, ss, hysteria2
+	Type   string `json:"type"` // vmess, vless, trojan, ss, ssr, anytls, http, socks5, hysteria, hysteria2, tuic, wireguard 等
 	Server string `json:"server"`
 	Port   int    `json:"port"`
 
@@ -101,6 +101,12 @@ type Node struct {
 	// 解析失败的节点不产生 Node,故此字段对它们天然为空。不持久化到 nodes 表
 	// (与 DisplayName 同类,仅进程内有效;重启后下一轮刷新重新填充)。
 	RawLink string `json:"-"`
+
+	// ClashOpts 保留 Clash YAML 导入时的完整代理配置参数(不含 name,已剔除 nil 项),
+	// 供 Clash 订阅生成与 mihomo 延迟/连通性检测保真透传 http/socks5/hysteria/
+	// hysteria2/tuic/ws-opts 等协议特有参数。含凭证故 json:"-",绝不透出到管理面 JSON 或日志;
+	// 持久化到 SQLite nodes.clash_opts 列。
+	ClashOpts map[string]any `json:"-"`
 
 	// Stale 标记节点从机场订阅中消失(保留待清理,订阅生成时排除)
 	Stale bool `json:"stale,omitempty"`

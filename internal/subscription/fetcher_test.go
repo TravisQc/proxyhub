@@ -137,22 +137,26 @@ func TestParseAnyTLSNode(t *testing.T) {
 }
 
 // TestParseSkipsMetadataLines 验证套餐信息伪节点（剩余流量/套餐到期/距离下次重置）
-// 被解析层跳过，不会污染节点池。
+// 被解析层跳过，不会污染节点池；同时"CF官方优选"等真实节点不被误杀。
 func TestParseSkipsMetadataLines(t *testing.T) {
 	f := &Fetcher{}
 	content := "anytls://uuid@h.example.com:28537?sni=a.example.com&insecure=1#%E5%89%A9%E4%BD%99%E6%B5%81%E9%87%8F%EF%BC%9A188.98%20GB\n" +
-		"anytls://uuid@h.example.com:28537?sni=b.example.com&insecure=1#%F0%9F%87%AD%F0%9F%87%B0%20%E9%A6%99%E6%B8%AF01"
+		"anytls://uuid@h.example.com:28537?sni=b.example.com&insecure=1#%F0%9F%87%AD%F0%9F%87%B0%20%E9%A6%99%E6%B8%AF01\n" +
+		"vless://00000000-0000-0000-0000-000000000000@cf.example.com:443?security=tls#CF%E5%AE%98%E6%96%B9%E4%BC%98%E9%80%8911"
 	nodes, err := f.parse(content, "test")
 	if err != nil {
 		t.Fatalf("parse() error = %v", err)
 	}
-	if len(nodes) != 1 {
-		t.Fatalf("parse() = %d nodes, want 1 (metadata line must be skipped)", len(nodes))
+	if len(nodes) != 2 {
+		t.Fatalf("parse() = %d nodes, want 2 (metadata line skipped, CF官方优选 kept)", len(nodes))
 	}
 	if nodes[0].Name == "" || nodes[0].Region != "" {
 		// 解析期不再填 Region(issue #37:地区识别统一收口到 region.Recognizer 三层链,
 		// 入池时填充);这里只验证真实节点被保留、伪节点被跳过。
 		t.Errorf("expected 香港01 node kept with empty parse-time region, got name=%q region=%q", nodes[0].Name, nodes[0].Region)
+	}
+	if nodes[1].Name != "CF官方优选11" {
+		t.Errorf("nodes[1].Name = %q, want CF官方优选11", nodes[1].Name)
 	}
 }
 

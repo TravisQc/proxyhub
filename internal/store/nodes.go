@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -132,8 +133,8 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			sni, grpc_service_name, region, source, available, latency_ms, position, stale, last_seen,
 			detection_last_check, bandwidth_down, bandwidth_up, bandwidth_check, plugin, plugin_opts,
 			detection_kind, detection_fail_reason, detection_fail_detail, user_id,
-			flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority, clash_opts
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_key) DO UPDATE SET
 			name = excluded.name,
 			type = excluded.type,
@@ -168,7 +169,8 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			reality_public_key = excluded.reality_public_key,
 			reality_short_id = excluded.reality_short_id,
 			client_fingerprint = excluded.client_fingerprint,
-			grpc_authority = excluded.grpc_authority
+			grpc_authority = excluded.grpc_authority,
+			clash_opts = excluded.clash_opts
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare upsert: %w", err)
@@ -177,6 +179,10 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 
 	for i, n := range nodes {
 		key := n.NodeKey()
+		clashOptsJSON, err := encodeClashOpts(n.ClashOpts)
+		if err != nil {
+			return fmt.Errorf("encode clash_opts for %s: %w", key, err)
+		}
 		if _, err := stmt.Exec(
 			key, n.Name, n.Type, n.Server, n.Port, n.UUID, n.Password, n.AlterID,
 			n.Cipher, n.Network, boolToInt(n.TLS), n.SNI, n.GrpcServiceName,
@@ -187,11 +193,65 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			n.Plugin, n.PluginOpts, n.DetectionKind, n.DetectionFailReason, n.DetectionFailDetail,
 			n.UserID,
 			n.Flow, n.RealityPublicKey, n.RealityShortID, n.ClientFingerprint, n.GrpcAuthority,
+			clashOptsJSON,
 		); err != nil {
 			return fmt.Errorf("upsert node %s: %w", key, err)
 		}
 	}
 	return nil
+}
+
+func encodeClashOpts(opts map[string]any) (string, error) {
+	if len(opts) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(opts)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func decodeClashOpts(raw string) map[string]any {
+	if raw == "" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil || len(m) == 0 {
+		return nil
+	}
+	normalizeJSONNumbers(m)
+	return m
+}
+
+// normalizeJSONNumbers 把 json.Number 还原为整数(int/int64)或浮点数,
+// 避免整数参数(如 hysteria 的 up: 20 / version: 5)在 float64 弱类型转字符串时
+// 变成科学计数法 "2E+01" 导致 mihomo 解析失败。
+func normalizeJSONNumbers(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		for k, val := range tv {
+			tv[k] = normalizeJSONNumbers(val)
+		}
+		return tv
+	case []any:
+		for i, elem := range tv {
+			tv[i] = normalizeJSONNumbers(elem)
+		}
+		return tv
+	case json.Number:
+		if i, err := tv.Int64(); err == nil {
+			return int(i)
+		}
+		if f, err := tv.Float64(); err == nil {
+			return f
+		}
+		return tv.String()
+	default:
+		return v
+	}
 }
 
 // purgeExpiredStaleNodes 删除下架超过 StaleRetentionDays 的节点(在 SaveNodePool 事务内调用)。
@@ -368,7 +428,7 @@ const nodePoolSelect = `SELECT node_key, name, type, server, port, uuid, passwor
 	       sni, grpc_service_name, region, source, available, latency_ms, stale, last_seen,
 	       detection_last_check, bandwidth_down, bandwidth_up, bandwidth_check, plugin, plugin_opts,
 	       detection_kind, detection_fail_reason, detection_fail_detail, user_id,
-	       flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority
+	       flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority, clash_opts
 		FROM nodes`
 
 // LoadNodePool 读取节点池快照，按 position 排序（stale 节点也返回，由调用方决定过滤）。
@@ -399,6 +459,7 @@ func (s *Store) loadNodePoolQuery(query string, args ...any) ([]*subscription.No
 	for rows.Next() {
 		var n subscription.Node
 		var nodeKey string
+		var clashOptsJSON string
 		var tls, available, stale int
 		var lastSeen, detectionLastCheck, bandwidthCheck *string
 		if err := rows.Scan(
@@ -409,9 +470,11 @@ func (s *Store) loadNodePoolQuery(query string, args ...any) ([]*subscription.No
 			&n.Plugin, &n.PluginOpts, &n.DetectionKind, &n.DetectionFailReason, &n.DetectionFailDetail,
 			&n.UserID,
 			&n.Flow, &n.RealityPublicKey, &n.RealityShortID, &n.ClientFingerprint, &n.GrpcAuthority,
+			&clashOptsJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan node: %w", err)
 		}
+		n.ClashOpts = decodeClashOpts(clashOptsJSON)
 		n.TLS = tls == 1
 		n.Available = available == 1
 		n.Stale = stale == 1

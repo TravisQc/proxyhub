@@ -113,12 +113,17 @@ func parseClashHosts(node *yaml.Node, result *ParseResult) map[string]string {
 // maxClashHosts 上游 hosts 条目数上限(pre-push L2)。
 const maxClashHosts = 256
 
-// clashProxyToNode 将单个 Clash proxy map 映射为 Node(只落模型已有字段,spec #64 映射表)。
+// clashProxyToNode 将单个 Clash proxy map 映射为 Node。
+// 支持 Clash/mihomo 全部常见代理协议,并把清洗后的原始配置保留到 Node.ClashOpts,
+// 确保 http/socks5/hysteria/hysteria2/tuic 以及 ws-opts 等参数在生成与检测时保真。
 func clashProxyToNode(m map[string]any, source string) (*Node, error) {
-	typ := clashString(m, "type")
+	typ := strings.ToLower(strings.TrimSpace(clashString(m, "type")))
 	switch typ {
-	case "vmess", "vless", "trojan", "ss", "anytls":
-		// 支持的协议
+	case "vmess", "vless", "trojan", "ss", "ssr", "anytls",
+		"http", "socks5", "hysteria", "hysteria2", "tuic",
+		"wireguard", "snell", "ssh", "mieru", "shadowquic",
+		"sudoku", "masque", "trusttunnel", "openvpn":
+		// 支持的代理协议
 	default:
 		return nil, fmt.Errorf("unsupported protocol %q", typ)
 	}
@@ -129,16 +134,23 @@ func clashProxyToNode(m map[string]any, source string) (*Node, error) {
 		return nil, fmt.Errorf("invalid server or port")
 	}
 
+	sni := clashString(m, "sni")
+	if sni == "" {
+		sni = clashString(m, "servername")
+	}
+
 	node := &Node{
-		Name:   clashString(m, "name"),
-		Type:   typ,
-		Server: server,
-		Port:   port,
-		Source: source,
-		// 通用传输字段:network/grpc-opts/tls;udp 忽略(模型无此字段)
+		Name:            clashString(m, "name"),
+		Type:            typ,
+		Server:          server,
+		Port:            port,
+		Source:          source,
 		Network:         clashString(m, "network"),
 		TLS:             clashBool(m["tls"]),
+		SNI:             sni,
+		Insecure:        clashBoolByNormalizedKey(m, "skip-cert-verify"),
 		GrpcServiceName: clashNestedString(m, "grpc-opts", "grpc-service-name"),
+		ClashOpts:       sanitizeClashOpts(m, typ, server, port),
 	}
 
 	switch typ {
@@ -149,18 +161,11 @@ func clashProxyToNode(m map[string]any, source string) (*Node, error) {
 	case "vless":
 		node.UUID = clashString(m, "uuid")
 		node.Flow = clashString(m, "flow")
-		// SNI:sni 优先,servername 兜底(与 parseVLessNode 参数优先级一致)
-		node.SNI = clashString(m, "sni")
-		if node.SNI == "" {
-			node.SNI = clashString(m, "servername")
-		}
 		node.ClientFingerprint = clashString(m, "client-fingerprint")
 		node.RealityPublicKey = clashNestedString(m, "reality-opts", "public-key")
 		node.RealityShortID = clashNestedString(m, "reality-opts", "short-id")
 	case "trojan", "anytls":
 		node.Password = clashString(m, "password")
-		node.SNI = clashString(m, "sni")
-		node.Insecure = clashBool(m["skip-cert-verify"])
 		// trojan/anytls 协议本身基于 TLS,与行解析(parseTrojanNode/parseAnyTLSNode
 		// 恒置 true)对齐,Clash 配置通常不重复声明 tls 键
 		node.TLS = true
@@ -168,8 +173,100 @@ func clashProxyToNode(m map[string]any, source string) (*Node, error) {
 		node.Cipher = clashString(m, "cipher")
 		node.Password = clashString(m, "password")
 		node.Plugin, node.PluginOpts = clashSSPlugin(m)
+	case "ssr":
+		node.Cipher = clashString(m, "cipher")
+		node.Password = clashString(m, "password")
+	case "http", "socks5":
+		node.Password = clashString(m, "password")
+	case "hysteria":
+		node.Password = clashString(m, "auth-str")
+		if node.Password == "" {
+			node.Password = clashString(m, "auth_str")
+		}
+		if node.Password == "" {
+			node.Password = clashString(m, "password")
+		}
+		node.TLS = true
+	case "hysteria2":
+		node.Password = clashString(m, "password")
+		node.TLS = true
+	case "tuic":
+		node.UUID = clashString(m, "uuid")
+		node.Password = clashString(m, "password")
+		node.TLS = true
+	default:
+		node.Password = clashString(m, "password")
+		node.UUID = clashString(m, "uuid")
 	}
 	return node, nil
+}
+
+// sanitizeClashOpts 复制 Clash proxy map 并剔除 name、nil 值(如 password: null)与
+// 非代理元信息字段,规范化 type/server/port,确保后续序列化与 mihomo 解析稳定。
+func sanitizeClashOpts(m map[string]any, typ, server string, port int) map[string]any {
+	opts := make(map[string]any, len(m))
+	for k, v := range m {
+		if k == "name" || v == nil {
+			continue
+		}
+		opts[k] = sanitizeClashValue(v)
+	}
+	opts["type"] = typ
+	opts["server"] = server
+	opts["port"] = port
+	return opts
+}
+
+// normalizeClashKey 归一化 Clash 选项键名(与 mihomo structure.Decoder 的
+// DefaultKeyReplacer("_ -> -") + EqualFold 保持一致)。
+func normalizeClashKey(k string) string {
+	return strings.ToLower(strings.ReplaceAll(k, "_", "-"))
+}
+
+// clashBoolByNormalizedKey 按归一化键名读取布尔选项(兼容 skip_cert_verify / Skip-Cert-Verify 等变体)。
+func clashBoolByNormalizedKey(m map[string]any, want string) bool {
+	for k, v := range m {
+		if normalizeClashKey(k) == want && clashBool(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeClashValue 递归清理嵌套 map 中的 nil 项,并把 yaml.v3 可能产出的
+// map[any]any 统一转为 map[string]any,保证 JSON 序列化与 mihomo 解码一致。
+func sanitizeClashValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			if val == nil {
+				continue
+			}
+			out[k] = sanitizeClashValue(val)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			if val == nil {
+				continue
+			}
+			out[fmt.Sprint(k)] = sanitizeClashValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(tv))
+		for _, elem := range tv {
+			if elem == nil {
+				continue
+			}
+			out = append(out, sanitizeClashValue(elem))
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // clashSSPlugin 将 Clash ss 插件字段映射为 SIP002 形态,与 parseShadowsocksNode

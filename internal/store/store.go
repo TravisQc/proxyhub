@@ -406,6 +406,11 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 	if err := s.addColumnIfMissing("self_hosted_nodes", "grpc_authority", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	// Clash YAML 扩展代理参数列(034_node_clash_opts.sql):保留 http/socks5/hysteria/
+	// hysteria2/tuic 及 ws-opts 等协议特有参数,确保重启后生成与检测保真。
+	if err := s.addColumnIfMissing("nodes", "clash_opts", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 
 	// 自建节点 SNI + VLESS Reality 参数列(026_self_hosted_reality_params.sql, spec #70):
 	// 机场节点一键转自建的字段底座,与 nodes 快照表 022 同构。
