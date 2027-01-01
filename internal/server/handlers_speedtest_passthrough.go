@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/taliove/proxyhub/internal/subscription"
@@ -58,14 +57,13 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, msg string, err error
 	http.Error(w, upstreamRequestFailedMsg, http.StatusBadGateway)
 }
 
-// resolveProxySpeedtestNode 解析透传测速的节点(复用 resolveTestNode 口径,按属主限定)。
-// nodeKey/selfNodeID 都空 = 直连基线(后端直连 Cloudflare,不经节点);解析不到返回 nil。
-func (s *Server) resolveProxySpeedtestNode(userID, selfNodeID int64, nodeKey string) *subscription.Node {
-	return s.resolveTestNode(userID, selfNodeID, nodeKey)
+// resolveProxySpeedtestNode uses the same live shared catalog as server probes.
+func (s *Server) resolveProxySpeedtestNode(userID int64, nodeKey string) *subscription.Node {
+	return s.resolveTestNode(userID, nodeKey)
 }
 
 // handleSpeedtestProxyDownload 透传下载:经节点 GET Cloudflare 大文件,流式转发给浏览器。
-// query: node_key / self_node_id(都空=直连基线)/ i(连接序号,仅日志区分)。
+// query: node_key(空=直连基线)/ i(连接序号,仅日志区分)。
 // 响应:application/octet-stream 流式转发(无 Content-Length,chunked)。
 func (s *Server) handleSpeedtestProxyDownload(w http.ResponseWriter, r *http.Request) {
 	if s.detectionService == nil {
@@ -266,18 +264,13 @@ func (s *Server) handleSpeedtestProxyUpload(w http.ResponseWriter, r *http.Reque
 // resolveAndValidateNode 解析透传节点:都空=直连基线(返回 nil, nil);
 // 给了但解析不到(含命中他人资源)返回 404 错误。成功返回节点(或 nil=直连)。
 func (s *Server) resolveAndValidateNode(w http.ResponseWriter, userID int64, q url.Values) (*subscription.Node, error) {
-	var selfNodeID int64
-	if v := q.Get("self_node_id"); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			http.Error(w, "invalid self_node_id", http.StatusBadRequest)
-			return nil, fmt.Errorf("bad self_node_id")
-		}
-		selfNodeID = id
+	if q.Has("self_node_id") {
+		http.Error(w, "node not found", http.StatusNotFound)
+		return nil, fmt.Errorf("retired target")
 	}
 	nodeKey := q.Get("node_key")
-	node := s.resolveProxySpeedtestNode(userID, selfNodeID, nodeKey)
-	if (selfNodeID > 0 || nodeKey != "") && node == nil {
+	node := s.resolveProxySpeedtestNode(userID, nodeKey)
+	if (nodeKey != "") && node == nil {
 		http.Error(w, "node not found", http.StatusNotFound)
 		return nil, fmt.Errorf("node not found")
 	}

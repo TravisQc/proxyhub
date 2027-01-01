@@ -17,17 +17,18 @@ func TestUpdateNodeTestResultPersistsToStore(t *testing.T) {
 	}
 	// 池与库同在上轮全量刷新落位(未检测:available=0, detection_kind 空)
 	agg.SetNodesForUser(0, []*subscription.Node{node})
-	if err := st.SaveNodePool([]*subscription.Node{node}); err != nil {
+	if err := saveSharedPoolFixture(st, []*subscription.Node{node}); err != nil {
 		t.Fatalf("SaveNodePool: %v", err)
 	}
 
+	node = agg.Nodes()[0]
 	// 手动检测写回(quick 判可用,延迟 88ms)
 	if !agg.UpdateNodeTestResultForUser(0, node.NodeKey(), "quick", true, 88, 0, 0, "", "") {
 		t.Fatal("pool writeback should hit")
 	}
 
 	// 模拟重启:从 DB 快照重建池,检测状态必须还在
-	restored, err := st.LoadNodePool()
+	restored, err := st.LoadSharedNodePool()
 	if err != nil {
 		t.Fatalf("LoadNodePool: %v", err)
 	}
@@ -49,7 +50,7 @@ func TestUpdateNodeTestResultPersistsToStore(t *testing.T) {
 	if !agg.UpdateNodeTestResultForUser(0, node.NodeKey(), "real", false, 0, 0, 0, "timeout", "dial tcp: i/o timeout") {
 		t.Fatal("failure writeback should hit")
 	}
-	restored, _ = st.LoadNodePool()
+	restored, _ = st.LoadSharedNodePool()
 	got = restored[0]
 	if got.Available || got.DetectionKind != subscription.DetectionKindReal {
 		t.Errorf("restored after failure = available %v kind %q, want false/real", got.Available, got.DetectionKind)
@@ -62,7 +63,7 @@ func TestUpdateNodeTestResultPersistsToStore(t *testing.T) {
 	if !agg.UpdateNodeTestResultForUser(0, node.NodeKey(), "bandwidth", false, 0, 123.4, 45.6, "", "") {
 		t.Fatal("bandwidth writeback should hit")
 	}
-	restored, _ = st.LoadNodePool()
+	restored, _ = st.LoadSharedNodePool()
 	got = restored[0]
 	if got.BandwidthDownMbps != 123.4 || got.BandwidthUpMbps != 45.6 {
 		t.Errorf("restored bandwidth = %.1f/%.1f, want 123.4/45.6", got.BandwidthDownMbps, got.BandwidthUpMbps)
@@ -88,7 +89,7 @@ func TestUpdateNodeTestResultMissNoPersist(t *testing.T) {
 	if agg.UpdateNodeTestResultForUser(0, "none.example.com:443", "quick", true, 1, 0, 0, "", "") {
 		t.Fatal("miss should return false")
 	}
-	restored, err := st.LoadNodePool()
+	restored, err := st.LoadSharedNodePool()
 	if err != nil || len(restored) != 0 {
 		t.Errorf("store should stay empty, got %d nodes, err %v", len(restored), err)
 	}

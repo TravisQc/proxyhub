@@ -1,6 +1,6 @@
 import { computed, type Ref } from 'vue'
 import type { BatchAction, BatchActionId } from '../components/NodeBatchBar.vue'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 import { useNodeDetection, type DetectionScope } from './useNodeDetection'
 import { useBatchExam } from './useBatchExam'
 import { useBatchStability } from './useBatchStability'
@@ -25,7 +25,7 @@ export function useNodeBatchActions(
 
   const selectedKeys = () => selection.value.map((n) => n.node_key)
 
-  // 解锁检测,完成后刷新数据与体检摘要(含自建,后端按 node_key 在池中匹配)。
+  // 解锁检测,完成后刷新数据与体检摘要(后端按稳定 node_id 在共享池中匹配)。
   const detect = (scope: DetectionScope) =>
     trigger(scope, async () => {
       await reload()
@@ -33,7 +33,7 @@ export function useNodeBatchActions(
     })
   const detectSelected = () => detect({ type: 'selected', node_keys: selectedKeys() })
   const detectOne = (node: UnifiedNode) => detect({ type: 'selected', node_keys: [node.node_key] })
-  const cancelDetection = () => cancel(reload)
+  const cancelDetection = () => cancel()
   const triggerCleanupDetection = (onComplete: () => void) =>
     trigger({ type: 'all' }, onComplete, '检测已启动，完成后自动刷新失败列表')
 
@@ -104,6 +104,7 @@ export function useNodeBatchActions(
   // 批量分发:统一从选中集取作用域,交由对应任务启动器/取消。
   const onBatchStart = (id: BatchActionId) => {
     const keys = selectedKeys()
+    if (keys.length === 0) return
     if (id === 'latency') batchLatency.start(keys)
     else if (id === 'exam') batchExam.start(keys, 'backfill')
     else if (id === 'exam-full') batchExam.start(keys, 'full')

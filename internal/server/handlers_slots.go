@@ -107,12 +107,9 @@ func (s *Server) buildProbeGrid(nodeKey string) ([]int, []probeStat) {
 	return grid, buckets
 }
 
-// poolNodeIndex 建 node_key → 池节点索引(含 stale,供槽位摘要判 missing/stale)。
-// 与 handleListNodes 同口径做 serve-time 自建节点合并——自建节点在聚合注入前
-// (新建后/聚合失败时)不在 NodesForUser 里,不合并会把自建节点误判为幽灵键。
 func (s *Server) poolNodeIndex(userID int64) map[string]*subscription.Node {
 	idx := make(map[string]*subscription.Node)
-	for _, n := range s.mergeSelfHosted(s.nodes.NodesForUser(userID), userID) {
+	for _, n := range s.personalNodeView(s.nodes.NodesForUser(userID), userID) {
 		// 同 key 多节点(跨机场共存)取首个,摘要场景足够
 		if _, ok := idx[n.NodeKey()]; !ok {
 			idx[n.NodeKey()] = n
@@ -152,7 +149,7 @@ func (s *Server) handleListSlots(w http.ResponseWriter, r *http.Request) {
 	}
 	var deps *slotRenderDeps
 	if needRender {
-		deps = s.loadSlotRenderDeps()
+		deps = s.loadSlotRenderDeps(effUID)
 	}
 	// {index} 真实分组序号(issue #113):列表预览与订阅输出同一求值路径
 	// (computeSlotIndices),不再是恒 01——重名模板在列表里即所见 01/02/03。
@@ -289,7 +286,7 @@ func (s *Server) handlePreviewSlotName(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, resp)
 		return
 	}
-	if deps := s.loadSlotRenderDeps(); deps != nil {
+	if deps := s.loadSlotRenderDeps(effUID); deps != nil {
 		resp["rendered"] = renderSlotName(name, n, deps, 1)
 		resp["resolved"] = true
 	}

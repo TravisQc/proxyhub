@@ -256,36 +256,6 @@ func TestHandleEndpointTest_InvalidTemplate(t *testing.T) {
 	}
 }
 
-// 池快照的可用 x/y 不是恒等 y/y:自建节点豁免可用性过滤,不可用时会拉低 x。
-func TestHandleEndpointTest_UnavailableSelfHostedCounts(t *testing.T) {
-	pool := append(endpointTestPool(), &subscription.Node{
-		Name: "自建", Type: "ss", Server: "self.example.com", Port: 8388,
-		Cipher: "aes-256-gcm", Password: "p", Available: false,
-		Source: subscription.SourceSelfHosted,
-	})
-	srv, st := newEndpointTestServer(t, pool)
-	h := srv.Handler()
-	cookie := authCookie(t, h)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name: "自建", Protocol: "ss", Server: "self.example.com", Port: 8388,
-		Cipher: "aes-256-gcm", Password: "p", Enabled: true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
-	ep, _ := st.CreateEndpointForUser(1, "with-self")
-
-	w := doEndpointRequest(t, h, cookie, http.MethodPost, fmt.Sprintf("/api/endpoints/%d/test", ep.ID), "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
-	}
-	resp := decodeEndpointTestView(t, w)
-	if resp.Snapshot.Total != 3 || resp.Snapshot.Available != 2 {
-		t.Errorf("snapshot = %d/%d, want 2/3 (unavailable self-hosted still deliverable)",
-			resp.Snapshot.Available, resp.Snapshot.Total)
-	}
-}
-
-// probeRunView 实测轮询响应的测试视图。
 type probeRunView struct {
 	RunID      string `json:"run_id"`
 	EndpointID int64  `json:"endpoint_id"`

@@ -40,7 +40,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { isGenericVariant, unlockDisplayRows, unlockSummary } from '../unlock'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const props = defineProps<{ row: UnifiedNode }>()
 

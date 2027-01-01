@@ -34,10 +34,12 @@ import (
 // Conditions 订阅地址的节点范围筛选条件(JSON 存 endpoints.conditions 列)。
 // 零值(全空)表示不筛选。切片省略序列化(omitempty),旧端点默认空。
 type Conditions struct {
-	Airports []string `json:"airports,omitempty"` // 机场名(node.Source),维度内 OR
-	Regions  []string `json:"regions,omitempty"`  // 地区码(node.Region),维度内 OR
-	Tags     []string `json:"tags,omitempty"`     // 自动标签(node_tags),维度内 AND(全含)
-	Keyword  string   `json:"keyword,omitempty"`  // 节点名子串,大小写不敏感
+	AirportIDs      []int64  `json:"airport_ids,omitempty"`
+	InvalidAirports []string `json:"invalid_airports,omitempty"`
+	Airports        []string `json:"airports,omitempty"` // 机场名(node.Source),维度内 OR
+	Regions         []string `json:"regions,omitempty"`  // 地区码(node.Region),维度内 OR
+	Tags            []string `json:"tags,omitempty"`     // 自动标签(node_tags),维度内 AND(全含)
+	Keyword         string   `json:"keyword,omitempty"`  // 节点名子串,大小写不敏感
 }
 
 // Parse 解析 endpoints.conditions 列的原始 JSON。空串(旧端点默认)解析为空条件。
@@ -64,7 +66,7 @@ func (c Conditions) Marshal() (string, error) {
 
 // IsEmpty 报告条件是否为空(无任何有效维度)。空条件=全量,过滤直接短路返回原池。
 func (c Conditions) IsEmpty() bool {
-	return len(c.Airports) == 0 && len(c.Regions) == 0 && len(c.Tags) == 0 &&
+	return len(c.AirportIDs) == 0 && len(c.InvalidAirports) == 0 && len(c.Airports) == 0 && len(c.Regions) == 0 && len(c.Tags) == 0 &&
 		strings.TrimSpace(c.Keyword) == ""
 }
 
@@ -77,6 +79,22 @@ func (c Conditions) NeedsTags() bool {
 // Match 报告单个节点(连同其标签集)是否满足全部条件(跨维度 AND)。
 // nodeTags 为该节点在 node_tags 中的标签(可为 nil/空,tag 条件即不命中)。
 func (c Conditions) Match(n *subscription.Node, nodeTags []string) bool {
+	if len(c.InvalidAirports) > 0 && len(c.AirportIDs) == 0 {
+		return false
+	}
+	if len(c.AirportIDs) > 0 {
+		matched := false
+		for _, selected := range c.AirportIDs {
+			for _, origin := range n.OriginIDs {
+				if selected == origin {
+					matched = true
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
 	if !matchAny(c.Airports, n.Source) {
 		return false
 	}

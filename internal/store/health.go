@@ -2,20 +2,48 @@ package store
 
 import (
 	"fmt"
+	"time"
 )
 
 // HealthRecord 一次节点健康检查记录
 type HealthRecord struct {
-	UserID    int64
-	NodeKey   string
-	Name      string
-	Source    string
-	Available bool
-	LatencyMS int
+	StartedAt      time.Time
+	CheckedAt      time.Time
+	OptionsVersion string
+	UserID         int64
+	NodeKey        string
+	Name           string
+	Source         string
+	Available      bool
+	LatencyMS      int
 }
 
 // RecordHealth 批量写入健康检查结果
 func (s *Store) RecordHealth(records []HealthRecord) error {
+	if len(records) > 0 {
+		var legacy []HealthRecord
+		for _, rec := range records {
+			if !isSharedNodeID(rec.NodeKey) {
+				legacy = append(legacy, rec)
+				continue
+			}
+			started, finished, version, valid := sharedMeasurementMetadata(rec.StartedAt, rec.CheckedAt, rec.OptionsVersion)
+			if !valid {
+				continue
+			}
+			kind := "availability:health"
+			if rec.OptionsVersion == "" {
+				kind = "history:health"
+			}
+			view := DetectionResultView{TargetName: "connectivity", Available: rec.Available, Latency: rec.LatencyMS, CheckedAt: started}
+			if err := s.SaveSharedNodeFact(rec.NodeKey, kind, version, started, finished, view); err != nil {
+				return err
+			}
+		}
+		if len(legacy) != len(records) {
+			return s.RecordHealth(legacy)
+		}
+	}
 	if len(records) == 0 {
 		return nil
 	}
@@ -52,5 +80,6 @@ func (s *Store) PruneHealth(days int) error {
 	if err != nil {
 		return fmt.Errorf("prune health: %w", err)
 	}
-	return nil
+	_, err = s.db.Exec(`DELETE FROM shared_node_facts WHERE effective_at < ? AND (probe_kind LIKE 'availability:%' OR probe_kind LIKE 'target:%' OR probe_kind LIKE 'test:%' OR probe_kind LIKE 'history:%' OR probe_kind='bandwidth')`, sharedFactTime(time.Now().AddDate(0, 0, -days)))
+	return err
 }

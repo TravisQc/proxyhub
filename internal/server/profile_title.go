@@ -46,7 +46,7 @@ func rfc5987Encode(s string) string {
 // setSubscriptionProfileHeaders 给成功下发的订阅响应补 profile 命名头
 // (issue #38):
 //   - Profile-Title: base64(UTF-8 名称)(mihomo/Clash Verge/FlClash 系)
-//   - Content-Disposition: inline; filename*=UTF-8''<RFC 5987 编码名称>
+//   - Content-Disposition: inline; filename*=UTF-8”<RFC 5987 编码名称>
 //     (inline:浏览器直接显示订阅内容而非强制下载,便于人工查看;
 //     客户端不读 disposition,filename 在另存时仍生效)
 //

@@ -23,9 +23,9 @@ import (
 func (s *Server) endpointNodePicks(ep *store.Endpoint) []store.NodePick {
 	picks, err := store.ParseNodePicks(ep.NodePicks)
 	if err != nil {
-		s.logger.Warn("parse endpoint node picks failed, treating as unconfigured",
+		s.logger.Warn("parse endpoint node picks failed, preserving invalid restriction",
 			"endpoint", ep.ID, "error", err)
-		return nil
+		return []store.NodePick{{Key: "invalid:malformed-picks"}}
 	}
 	return picks
 }

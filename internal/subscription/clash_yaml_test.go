@@ -536,15 +536,15 @@ func TestParseWithStats_ClashYAML_RawLinkEmpty(t *testing.T) {
 	}
 }
 
-// 验收:空 proxies 列表嗅探不命中(非空列表才命中),回落行解析后 0 节点。
+// An explicit empty proxy list is a valid snapshot and can withdraw origins.
 func TestParseWithStats_ClashYAML_EmptyProxies(t *testing.T) {
 	result := ParseWithStats("proxies: []\n", "test")
 
 	if len(result.Nodes) != 0 {
 		t.Errorf("Nodes count = %d, want 0", len(result.Nodes))
 	}
-	if result.ParseFailures == 0 {
-		t.Errorf("ParseFailures = 0, want >0 (回落行解析后各行失败)")
+	if result.ParseFailures != 0 || !result.ValidSnapshot {
+		t.Errorf("empty proxy list must be accepted without parse failures")
 	}
 }
 
@@ -606,8 +606,8 @@ hosts:
   - not-a-map
 `
 	res := ParseWithStats(content, "test")
-	if len(res.Nodes) != 1 {
-		t.Fatalf("nodes = %d, want 1(节点不应被 hosts 形态问题连坐)", len(res.Nodes))
+	if len(res.Nodes) != 0 || res.ValidSnapshot {
+		t.Fatalf("a malformed host context cannot create self-contained connections")
 	}
 	if res.ParseFailures == 0 {
 		t.Error("malformed hosts should count as parse failure")

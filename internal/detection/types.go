@@ -1,5 +1,7 @@
 package detection
 
+import "time"
+
 // Kind 检测目标类型:generic(通用状态码/关键字判定)或专用解锁判定(netflix 等)。
 // 空值等价于 KindGeneric,序列化时省略,保证既有 generic 目标的 API 响应零变化。
 type Kind string
@@ -37,11 +39,17 @@ type Target struct {
 
 // Result 单个节点对单个目标的检测结果
 type Result struct {
-	NodeKey    string `json:"node_key"`
-	TargetName string `json:"target_name"`
-	Available  bool   `json:"available"`
-	Latency    int    `json:"latency"`         // 毫秒
-	Error      string `json:"error,omitempty"` // 失败原因
+	Cancelled      bool      `json:"cancelled,omitempty"`
+	Retryable      bool      `json:"retryable,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	OptionsVersion string    `json:"options_version,omitempty"`
+	ProbeKind      string    `json:"probe_kind,omitempty"`
+	CheckedAt      time.Time `json:"checked_at,omitempty"`
+	NodeKey        string    `json:"node_key"`
+	TargetName     string    `json:"target_name"`
+	Available      bool      `json:"available"`
+	Latency        int       `json:"latency"`         // 毫秒
+	Error          string    `json:"error,omitempty"` // 失败原因
 	// Level/Region 仅专用解锁判定填充;generic 结果留空,序列化省略,保证响应零变化。
 	Level  string `json:"level,omitempty"`  // 解锁级别:full/originals_only/blocked
 	Region string `json:"region,omitempty"` // 命中区域国家码(如 US/HK)
@@ -52,10 +60,16 @@ type Result struct {
 
 // TestResult 单节点即时测试结果(quick/real/bandwidth 三档共用)。
 type TestResult struct {
-	Available bool   `json:"available"`
-	Latency   int    `json:"latency"` // 毫秒
-	Mode      string `json:"mode"`    // "quick" / "real" / "bandwidth"
-	Error     string `json:"error,omitempty"`
+	Cancelled      bool      `json:"cancelled,omitempty"`
+	Retryable      bool      `json:"retryable,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	OptionsVersion string    `json:"options_version,omitempty"`
+	ProbeKind      string    `json:"probe_kind,omitempty"`
+	CheckedAt      time.Time `json:"checked_at,omitempty"`
+	Available      bool      `json:"available"`
+	Latency        int       `json:"latency"` // 毫秒
+	Mode           string    `json:"mode"`    // "quick" / "real" / "bandwidth"
+	Error          string    `json:"error,omitempty"`
 	// FailReason 失败原因分类(FailReason* 枚举,ticket 0017);成功时为空。
 	// Error 是自由文本详情,FailReason 是有限枚举——列表/诊断展示以分类为准。
 	FailReason string `json:"fail_reason,omitempty"`

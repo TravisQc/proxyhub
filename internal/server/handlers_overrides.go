@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/taliove/proxyhub/internal/aggregator"
-	"github.com/taliove/proxyhub/internal/subscription"
 )
 
 // decodeNodeKeyRequest 解析并验证包含 node_key 的 JSON 请求体
@@ -81,9 +80,6 @@ func (s *Server) handleClearNodeOverride(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, map[string]any{"success": true})
 }
 
-// handleCleanupNodes 批量清理失败节点（机场→屏蔽，自建→禁用/删除）。
-// 按请求者用户空间操作(多租户):类型判定用本人池,自建节点只查本人表,
-// 屏蔽写本人名单,禁用/删除带属主校验。
 func (s *Server) handleCleanupNodes(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.mustUserScope(w, r)
 	if !ok {
@@ -103,82 +99,33 @@ func (s *Server) handleCleanupNodes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node_keys required", http.StatusBadRequest)
 		return
 	}
-	if req.Action != "block" && req.Action != "disable" && req.Action != "delete" {
-		req.Action = "block" // 默认屏蔽
+	if req.Action != "" && req.Action != "block" {
+		http.Error(w, "only private blocking is supported", http.StatusBadRequest)
+		return
 	}
-
-	// 按 source 分类节点：自建节点走禁用/删除，机场节点走屏蔽。
-	// 关键：自建节点也在内存池中（Source==self-hosted），必须按 source 判定，
-	// 不能只看"是否在池中"——否则自建节点会被误判为机场节点走屏蔽。
-	var airportKeys []string
-	var selfNodeIDs []int64
-
-	allNodes := s.nodes.NodesForUser(effUID)
-	selfNodes, _ := s.st.ListAllSelfHostedNodesByUser(effUID)
-
-	// 建 NodeKey → source 索引，用于判定节点类型
-	sourceByKey := make(map[string]string, len(allNodes))
-	for _, n := range allNodes {
-		sourceByKey[n.NodeKey()] = n.Source
+	available := make(map[string]bool)
+	for _, n := range s.nodes.Nodes() {
+		available[n.NodeKey()] = true
 	}
-
+	blocked := 0
 	for _, key := range req.NodeKeys {
-		// 自建节点：按 NodeKey 反查 self_node id
-		if sourceByKey[key] == subscription.SourceSelfHosted {
-			for _, sn := range selfNodes {
-				if sn.ToNode().NodeKey() == key {
-					selfNodeIDs = append(selfNodeIDs, sn.ID)
-					break
-				}
-			}
+		if !available[key] {
 			continue
 		}
-		// 机场节点：屏蔽
-		airportKeys = append(airportKeys, key)
-	}
-
-	var blocked, disabled, deleted int
-
-	// 机场节点：屏蔽(写本人名单)
-	for _, key := range airportKeys {
 		if err := s.st.BlockNodeForUser(effUID, key); err != nil {
-			s.logger.Warn("block node failed", "key", key, "error", err)
-		} else {
-			blocked++
+			s.logger.Error("block node failed", "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
 		}
+		blocked++
 	}
-
-	// 自建节点：禁用或删除(带属主校验,行属他人不落)
-	for _, id := range selfNodeIDs {
-		if req.Action == "delete" {
-			if err := s.st.DeleteSelfHostedNodeForUser(effUID, id); err != nil {
-				s.logger.Warn("delete self node failed", "id", id, "error", err)
-			} else {
-				deleted++
-			}
-		} else { // disable
-			if err := s.st.SetSelfHostedNodeEnabledForUser(effUID, id, false); err != nil {
-				s.logger.Warn("disable self node failed", "id", id, "error", err)
-			} else {
-				disabled++
-			}
-		}
-	}
-
-	writeJSON(w, map[string]any{
-		"success":  true,
-		"blocked":  blocked,
-		"disabled": disabled,
-		"deleted":  deleted,
-	})
+	writeJSON(w, map[string]any{"success": true, "blocked": blocked})
 }
 
-// handlePurgeAirportNodes 一键清空机场节点(内存池+DB 双清,自建节点豁免,
-// 屏蔽名单/名称覆盖保留;CONTEXT.md「机场节点清空」)。
-// 并发语义(拒绝而非等待):有刷新任务进行中返回 409,由前端提示稍后重试——
-// 否则进行中的刷新可能在清空后把旧节点写回池。
-// 按请求者池分片清空(多租户):只清自己池,不动他人池。
 func (s *Server) handlePurgeAirportNodes(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSuperAdmin(w, r) {
+		return
+	}
 	scope, ok := s.mustUserScope(w, r)
 	if !ok {
 		return

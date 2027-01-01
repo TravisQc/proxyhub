@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/taliove/proxyhub/internal/jobs"
@@ -15,8 +16,9 @@ import (
 
 // Store SQLite 存储
 type Store struct {
-	db        *sql.DB
-	jobsStore *jobs.Store
+	db                   *sql.DB
+	jobsStore            *jobs.Store
+	sharedCatalogVersion atomic.Uint64
 }
 
 // Open 打开（或创建）数据库文件并执行迁移。
@@ -173,23 +175,6 @@ CREATE TABLE IF NOT EXISTS airports (
 	-- hosts 上游 hosts 映射(JSON object,空串 = 无;issue #116);
 	-- 既有库由 migrateAirportHosts 幂等补列。
 	hosts      TEXT NOT NULL DEFAULT ''
-);
-
--- 自建节点表
-CREATE TABLE IF NOT EXISTS self_hosted_nodes (
-	id         INTEGER PRIMARY KEY AUTOINCREMENT,
-	name       TEXT NOT NULL,
-	protocol   TEXT NOT NULL,
-	server     TEXT NOT NULL,
-	port       INTEGER NOT NULL,
-	uuid       TEXT NOT NULL DEFAULT '',
-	password   TEXT NOT NULL DEFAULT '',
-	cipher     TEXT NOT NULL DEFAULT '',
-	alter_id   INTEGER NOT NULL DEFAULT 0,
-	network    TEXT NOT NULL DEFAULT 'tcp',
-	tls        INTEGER NOT NULL DEFAULT 0,
-	enabled    INTEGER NOT NULL DEFAULT 1,
-	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 刷新记录表（聚合刷新历史）
@@ -370,16 +355,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 		return err
 	}
 
-	// 自建节点缓存的真实地区码(存时解析,见 2026-07-16 设计)
-	if err := s.addColumnIfMissing("self_hosted_nodes", "region_code", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-
-	// gRPC 传输选项(vless/vmess over grpc 需要 service-name)
-	if err := s.addColumnIfMissing("self_hosted_nodes", "grpc_service_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-
 	// NodeKey upsert + 带宽测试 + stale 标记（见 docs/spec-node-testing-upsert.md）
 	if err := s.migrateNodesToUpsert(); err != nil {
 		return err
@@ -403,9 +378,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 	if err := s.addColumnIfMissing("nodes", "grpc_authority", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
-	if err := s.addColumnIfMissing("self_hosted_nodes", "grpc_authority", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
 	// Clash YAML 扩展代理参数列(034_node_clash_opts.sql):保留 http/socks5/hysteria/
 	// hysteria2/tuic 及 ws-opts 等协议特有参数,确保重启后生成与检测保真。
 	if err := s.addColumnIfMissing("nodes", "clash_opts", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -415,21 +387,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 	// 避免重启后丢失节点原有证书策略;首次加列时从既有 clash_opts 一次性回填。
 	if err := s.addNodeInsecureColumn(); err != nil {
 		return err
-	}
-
-	// 自建节点 SNI + VLESS Reality 参数列(026_self_hosted_reality_params.sql, spec #70):
-	// 机场节点一键转自建的字段底座,与 nodes 快照表 022 同构。
-	// 既有行默认 ''(非 reality),由用户后续编辑或转换重新填充,无需 backfill。
-	for _, col := range [][2]string{
-		{"sni", "TEXT NOT NULL DEFAULT ''"},
-		{"flow", "TEXT NOT NULL DEFAULT ''"},
-		{"reality_public_key", "TEXT NOT NULL DEFAULT ''"},
-		{"reality_short_id", "TEXT NOT NULL DEFAULT ''"},
-		{"client_fingerprint", "TEXT NOT NULL DEFAULT ''"},
-	} {
-		if err := s.addColumnIfMissing("self_hosted_nodes", col[0], col[1]); err != nil {
-			return err
-		}
 	}
 
 	// node_health 带宽列
@@ -510,14 +467,12 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 		return err
 	}
 
-	// 每用户 Xray 实例表（020_user_xray_instances.sql,ticket 08）
-	if err := s.applyMigrationFile("020_user_xray_instances.sql"); err != nil {
-		return err
-	}
-
 	// 数据模型多租户化(ticket 06):user_id 列 + settings 拆分。
 	// 必须在 MigrateAdminToSuperUser 之前:migrateMultiTenant 创建 system_settings,
 	// GetSetting 读它;放在所有既有迁移之后,保证目标表都已存在;幂等。
+	if err := s.migrateSharedJobColumns(); err != nil {
+		return err
+	}
 	if err := s.migrateMultiTenant(); err != nil {
 		return err
 	}
@@ -559,12 +514,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 	// 必须在 migrateNodeOwnershipScope((user_id, node_key) 主键)之后。
 	// issue #96 起命名链切到槽位层,回填同时清掉已迁移赢家的 display_name 残留。
 	if err := s.migrateOverridesToNameSlots(); err != nil {
-		return err
-	}
-
-	// 自建节点身份唯一约束(023, issue #67):先清存量重复再建索引;
-	// 依赖 user_id 列(019)与归属回填,放在二者之后。
-	if err := s.migrateSelfHostedIdentityUnique(); err != nil {
 		return err
 	}
 
@@ -684,6 +633,9 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ip ON audit_logs(ip);
 		return err
 	}
 
+	if err := s.migrateSharedNodePool(); err != nil {
+		return err
+	}
 	// 初始化地区识别规则表
 	return s.InitRegionRules()
 }
@@ -950,24 +902,6 @@ CREATE TABLE IF NOT EXISTS speedtest_results (
 
 CREATE INDEX IF NOT EXISTS idx_speedtest_results_node ON speedtest_results(node_key, id DESC);
 `
-	case "020_user_xray_instances.sql":
-		checkTable = "user_xray_instances"
-		migrationSQL = `
-CREATE TABLE IF NOT EXISTS user_xray_instances (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id         INTEGER NOT NULL UNIQUE,
-    port            INTEGER NOT NULL,
-    config_path     TEXT NOT NULL DEFAULT '',
-    pid             INTEGER NOT NULL DEFAULT 0,
-    status          TEXT NOT NULL DEFAULT 'stopped',
-    last_started_at TIMESTAMP,
-    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_user_xray_instances_status ON user_xray_instances(status);
-CREATE INDEX IF NOT EXISTS idx_user_xray_instances_port ON user_xray_instances(port);
-`
 	case "017_users.sql":
 		checkTable = "users"
 		migrationSQL = `
@@ -990,9 +924,7 @@ CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE TABLE IF NOT EXISTS user_quotas (
     user_id          INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     max_airports     INTEGER NOT NULL DEFAULT 0,
-    max_endpoints    INTEGER NOT NULL DEFAULT 0,
-    xray_port_start  INTEGER NOT NULL DEFAULT 0,
-    xray_port_end    INTEGER NOT NULL DEFAULT 0
+    max_endpoints    INTEGER NOT NULL DEFAULT 0
 );
 `
 	default:

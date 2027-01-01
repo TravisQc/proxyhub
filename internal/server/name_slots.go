@@ -15,19 +15,44 @@ type slotRenderDeps struct {
 }
 
 // loadSlotRenderDeps 读渲染依赖;任一读失败返回 nil(调用方降级为字面量)。
-func (s *Server) loadSlotRenderDeps() *slotRenderDeps {
-	abbrs, err := s.st.AirportAbbreviations()
+func (s *Server) loadSlotRenderDeps(userID int64) *slotRenderDeps {
+	abbrs, err := s.airportAbbreviationsForUser(userID)
 	if err != nil {
 		s.logger.Warn("build airport abbreviations failed, slot names render as literal", "error", err)
 		return nil
 	}
-	abbrs[subscription.SourceSelfHosted] = "SELF"
+	abbrs["shared"] = "SHARED"
 	regions, err := s.st.RegionInfoMap()
 	if err != nil {
 		s.logger.Warn("build region info failed, slot names render as literal", "error", err)
 		return nil
 	}
 	return &slotRenderDeps{abbrs: abbrs, regions: regions}
+}
+
+// airportAbbreviationsForUser keeps private source labels independent even when
+// different owners use the same airport name or automatic abbreviation.
+func (s *Server) airportAbbreviationsForUser(userID int64) (map[string]string, error) {
+	airports, err := s.st.ListAirportsByUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(airports, func(i, j int) bool { return airports[i].ID < airports[j].ID })
+	abbrs := map[string]string{"shared": "SHARED"}
+	used := map[string]bool{"SHARED": true}
+	for _, airport := range airports {
+		if airport.Name != "shared" && airport.Abbr != "" {
+			abbrs[airport.Name], used[airport.Abbr] = airport.Abbr, true
+		}
+	}
+	for _, airport := range airports {
+		if airport.Name == "shared" || airport.Abbr != "" {
+			continue
+		}
+		abbr := subscription.NextFreeAbbr(subscription.GenerateAbbreviation(airport.Name), used)
+		abbrs[airport.Name], used[abbr] = abbr, true
+	}
+	return abbrs, nil
 }
 
 // renderSlotName 渲染单个槽位名:无变量原样返回;index 为 {index} 的取值
@@ -72,7 +97,7 @@ func (s *Server) applyNameSlots(nodes []*subscription.Node, userID int64) []*sub
 	}
 	var deps *slotRenderDeps
 	if needRender {
-		deps = s.loadSlotRenderDeps()
+		deps = s.loadSlotRenderDeps(userID)
 	}
 
 	byKey := make(map[string]*subscription.Node, len(nodes))

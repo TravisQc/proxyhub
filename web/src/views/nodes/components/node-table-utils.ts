@@ -1,6 +1,6 @@
 import type { ScoreLevel } from '@/components/exam/stability'
 import { canGenerateShareLink } from '@/composables/useNodeShare'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 // TestCommand 行内检查下拉的指令集(无带宽测速):
 //   latency   = 测延迟(主入口,单节点真实代理延迟测试)

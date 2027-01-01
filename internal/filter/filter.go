@@ -52,17 +52,11 @@ func lessNode(a, b *subscription.Node) bool {
 	return a.NodeKey() < b.NodeKey()
 }
 
-// deduplicateNodes 去重（相同 IP+端口只保留一个，保留延迟更低的）。
-// 自建节点（SourceSelfHosted）豁免：始终原样保留，避免与机场节点 NodeKey 碰撞时被并掉。
+// deduplicateNodes 按持久节点 ID 去重；无 ID 的历史夹具回退地址键。
 func (f *Filter) deduplicateNodes(nodes []*subscription.Node) []*subscription.Node {
 	seen := make(map[string]*subscription.Node)
-	var selfHosted []*subscription.Node
 
 	for _, node := range nodes {
-		if node.Source == subscription.SourceSelfHosted {
-			selfHosted = append(selfHosted, node)
-			continue
-		}
 		key := node.NodeKey()
 		existing, exists := seen[key]
 
@@ -71,31 +65,24 @@ func (f *Filter) deduplicateNodes(nodes []*subscription.Node) []*subscription.No
 		}
 	}
 
-	result := make([]*subscription.Node, 0, len(seen)+len(selfHosted))
+	result := make([]*subscription.Node, 0, len(seen))
 	for _, node := range seen {
 		result = append(result, node)
 	}
-	result = append(result, selfHosted...)
 
 	return result
 }
 
 // selectBestByRegion 每个地区保留延迟最低的 N 个节点。
-// 自建节点（SourceSelfHosted）豁免：不受 nodesPerRegion 上限约束，全部保留（常驻安全网）。
 func (f *Filter) selectBestByRegion(nodes []*subscription.Node) []*subscription.Node {
 	// nodesPerRegion <= 0 表示不限制,保留全部节点
 	if f.nodesPerRegion <= 0 {
 		return nodes
 	}
 
-	// 按地区分组；自建节点单独收集，始终全部保留
+	// 按地区分组。
 	byRegion := make(map[string][]*subscription.Node)
-	var selfHosted []*subscription.Node
 	for _, node := range nodes {
-		if node.Source == subscription.SourceSelfHosted {
-			selfHosted = append(selfHosted, node)
-			continue
-		}
 		region := node.Region
 		if region == "" {
 			region = "Unknown"
@@ -119,7 +106,7 @@ func (f *Filter) selectBestByRegion(nodes []*subscription.Node) []*subscription.
 		result = append(result, regionNodes[:limit]...)
 	}
 
-	return append(result, selfHosted...)
+	return result
 }
 
 // sortByLatency 按延迟从低到高排序（未检测节点视为 +∞ 垫后；SliceStable 保证
@@ -133,11 +120,10 @@ func (f *Filter) sortByLatency(nodes []*subscription.Node) {
 // FilterAvailable 只保留可用节点。
 // 三态语义:已确认死亡(DetectionKind 非空且 Available=false)被过滤;未检测节点
 // (DetectionKind=="")放行,由后续排位逻辑垫后。
-// 自建节点（SourceSelfHosted）豁免：即使检测为不可用也保留（常驻安全网）。
 func FilterAvailable(nodes []*subscription.Node) []*subscription.Node {
 	var result []*subscription.Node
 	for _, node := range nodes {
-		if node.Source == subscription.SourceSelfHosted || node.Available || node.Unchecked() {
+		if node.Available || node.Unchecked() {
 			result = append(result, node)
 		}
 	}
@@ -145,11 +131,10 @@ func FilterAvailable(nodes []*subscription.Node) []*subscription.Node {
 }
 
 // FilterByLatencyThreshold 过滤延迟超过阈值的节点。
-// 自建节点（SourceSelfHosted）豁免：不受延迟阈值约束（常驻安全网）。
 func FilterByLatencyThreshold(nodes []*subscription.Node, maxLatency int) []*subscription.Node {
 	var result []*subscription.Node
 	for _, node := range nodes {
-		if node.Source == subscription.SourceSelfHosted || node.Latency <= maxLatency {
+		if node.Latency <= maxLatency {
 			result = append(result, node)
 		}
 	}

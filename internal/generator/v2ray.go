@@ -68,7 +68,11 @@ func vmessLink(node *subscription.Node) (string, error) {
 		network = "tcp"
 	}
 
-	cfg := map[string]any{
+	cfg := make(map[string]any, len(node.ShareOptions)+14)
+	for key, value := range node.ShareOptions {
+		cfg[key] = value
+	}
+	for key, value := range map[string]any{
 		"v":    "2",
 		"ps":   node.EffectiveName(),
 		"add":  node.Server,
@@ -80,6 +84,8 @@ func vmessLink(node *subscription.Node) (string, error) {
 		"host": "",
 		"path": "",
 		"tls":  tls,
+	} {
+		cfg[key] = value
 	}
 
 	// gRPC 传输参数(spec #72):net=grpc 时按 v2rayN 约定反向映射
@@ -88,6 +94,15 @@ func vmessLink(node *subscription.Node) (string, error) {
 	if network == "grpc" {
 		cfg["path"] = node.GrpcServiceName
 		cfg["host"] = node.GrpcAuthority
+	}
+	if network == "ws" {
+		cfg["path"], cfg["host"] = shareWebsocketOptions(node)
+	}
+	if node.SNI != "" {
+		cfg["sni"] = node.SNI
+	}
+	if node.Cipher != "" {
+		cfg["scy"] = node.Cipher
 	}
 
 	data, err := json.Marshal(cfg)
@@ -119,7 +134,8 @@ func NormalizeShareURIFragment(uri string) string {
 }
 
 func vlessLink(node *subscription.Node) string {
-	params := url.Values{}
+	params := retainedShareQuery(node)
+	applyShareTransport(params, node)
 	network := node.Network
 	if network == "" {
 		network = "tcp"
@@ -163,13 +179,15 @@ func vlessLink(node *subscription.Node) string {
 }
 
 func trojanLink(node *subscription.Node) string {
-	return fmt.Sprintf("trojan://%s@%s:%d#%s",
-		node.Password, node.Server, node.Port, escapeFragment(node.EffectiveName()))
+	params := retainedShareQuery(node)
+	applyShareTransport(params, node)
+	return fmt.Sprintf("trojan://%s@%s:%d%s#%s",
+		url.User(node.Password).String(), node.Server, node.Port, shareQuerySuffix(params), escapeFragment(node.EffectiveName()))
 }
 
 // anytlsLink 还原 anytls 分享链接：anytls://password@server:port?sni=&insecure=1#name
 func anytlsLink(node *subscription.Node) string {
-	params := url.Values{}
+	params := retainedShareQuery(node)
 	if node.SNI != "" {
 		params.Set("sni", node.SNI)
 	}
@@ -189,12 +207,16 @@ func ssLink(node *subscription.Node) string {
 		[]byte(fmt.Sprintf("%s:%s", node.Cipher, node.Password)))
 	link := fmt.Sprintf("ss://%s@%s:%d", userInfo, node.Server, node.Port)
 	// SIP002 plugin 参数原样回写(simple-obfs/v2ray-plugin),丢失会导致节点不可用
+	params := retainedShareQuery(node)
 	if node.Plugin != "" {
 		raw := node.Plugin
 		if node.PluginOpts != "" {
 			raw += ";" + node.PluginOpts
 		}
-		link += "/?plugin=" + url.QueryEscape(raw)
+		params.Set("plugin", raw)
+	}
+	if len(params) > 0 {
+		link += "/" + shareQuerySuffix(params)
 	}
 	return link + "#" + escapeFragment(node.EffectiveName())
 }

@@ -24,9 +24,11 @@
     </div>
 
     <template #footer>
-      <el-button v-if="running" :loading="cancelling" @click="cancel">取消检查</el-button>
-      <el-button v-if="!running && terminal" @click="rerun">重新检查</el-button>
-      <el-button :disabled="running" type="primary" @click="visible = false">关闭</el-button>
+      <el-button v-if="running" :loading="cancelling" @click="cancel">停止查看</el-button>
+      <el-button v-if="!running && terminal && auth.isSuperAdmin" @click="rerun"
+        >重新检查</el-button
+      >
+      <el-button type="primary" @click="visible = false">关闭</el-button>
     </template>
   </el-dialog>
 </template>
@@ -43,6 +45,7 @@ import type {
 import { mergeEgress } from './exam/egress'
 import { ExamStream } from './exam/examstream'
 import { appBase } from '@/utils/base'
+import { useAuthStore } from '@/stores/auth'
 import type { ExamStreamStatus, EventSourceLike } from './exam/examstream'
 import EgressSection from './exam/EgressSection.vue'
 import StabilitySection from './exam/StabilitySection.vue'
@@ -51,6 +54,7 @@ import StabilitySection from './exam/StabilitySection.vue'
 // 两段组件,消费 /api/nodes/stability/stream。与 NodeExamDialog 同构但只有两段——不含多地域/解锁。
 // 任务化:进行中重开自动附加(回放+续传),后台不因关窗中断。
 
+const auth = useAuthStore()
 const visible = ref(false)
 const nodeName = ref('')
 const status = ref<ExamStreamStatus | 'idle'>('idle')
@@ -61,7 +65,7 @@ const metrics = ref<ExamStabilityMetrics | null>(null)
 const egress = ref<ExamEgressMetrics | null>(null)
 const terminalError = ref('')
 
-let payload: { self_node_id?: number; node_key?: string } = {}
+let payload: { node_key?: string } = {}
 let stream: ExamStream | null = null
 
 const running = computed(
@@ -99,7 +103,7 @@ const fatalError = computed(() =>
   status.value === 'error' ? terminalError.value || '连接失败' : ''
 )
 
-const open = (p: { self_node_id?: number; node_key?: string }, name: string) => {
+const open = (p: { node_key?: string }, name: string) => {
   payload = p
   nodeName.value = name
   reset()
@@ -118,7 +122,6 @@ const reset = () => {
 
 const buildParams = () => {
   const params = new URLSearchParams()
-  if (payload.self_node_id) params.set('self_node_id', String(payload.self_node_id))
   if (payload.node_key) params.set('node_key', payload.node_key)
   return params
 }
@@ -160,15 +163,13 @@ const onTerminal = (frame: ExamEvent) => {
 }
 
 const cancel = () => {
-  if (!stream || cancelling.value) return
-  cancelling.value = true
-  stream.cancel(`${appBase()}/api/nodes/stability/cancel?${buildParams()}`).catch((err) => {
-    console.error('cancel stability error', err)
-    cancelling.value = false
-  })
+  visible.value = false
+  stream?.dispose()
+  stream = null
 }
 
 const rerun = () => {
+  if (!auth.isSuperAdmin) return
   reset()
   runCheck(true)
 }

@@ -11,26 +11,20 @@ import (
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// applyConditions 按订阅地址的节点范围条件过滤节点池(见 internal/subfilter)。
-// /sub 与后台预览共用,保证所见即所得。空条件短路返回原池(零回归)。
-// 解析失败降级为不过滤(宁可多给节点,与全局过滤链的降级风格一致)。
-//
-// 注意:条件对所有节点统一生效(含自建节点)。自建节点在全局卫生过滤(白/黑名单/屏蔽)中
-// 是 FailBack 安全网而豁免;但 conditions 是用户对本订阅地址的显式取范围意图,应可预测地收窄。
-// 默认(空条件)完整保留现状,含自建 FailBack。
 func (s *Server) applyConditions(nodes []*subscription.Node, ep *store.Endpoint) []*subscription.Node {
 	cond, err := subfilter.Parse(ep.Conditions)
 	if err != nil {
-		s.logger.Warn("parse endpoint conditions failed, skipping condition filter",
+		s.logger.Warn("invalid endpoint conditions, refusing candidate expansion",
 			"endpoint", ep.ID, "error", err)
-		return nodes
+		return nil
 	}
 	return s.applyConditionsResolved(ep.UserID, nodes, cond)
 }
 
 // applyConditionsResolved 用已解析的条件过滤节点池。tag 维度按需拉取 node_tags;
-// 拉取失败时丢弃 tag 维度(保留机场/地区/关键词维度),而非把订阅打空。
+// 拉取失败时保持限制并拒绝候选扩张。
 func (s *Server) applyConditionsResolved(userID int64, nodes []*subscription.Node, cond subfilter.Conditions) []*subscription.Node {
+	cond = s.resolveAirportConditions(userID, cond)
 	if cond.IsEmpty() {
 		return nodes
 	}
@@ -39,10 +33,8 @@ func (s *Server) applyConditionsResolved(userID int64, nodes []*subscription.Nod
 	}
 	tagsByKey, ok := s.collectNodeTags(userID, nodes)
 	if !ok {
-		// 标签数据读不出:丢弃 tag 维度,用其余维度过滤(降级=宁可多给节点)。
-		// 构造新条件而非原地改,保持不可变。
-		cond = subfilter.Conditions{Airports: cond.Airports, Regions: cond.Regions, Keyword: cond.Keyword}
-		return subfilter.Filter(nodes, nil, cond)
+		// 标签数据读不出时不放开条件。
+		return nil
 	}
 	return subfilter.Filter(nodes, tagsByKey, cond)
 }
@@ -63,7 +55,7 @@ func (s *Server) collectNodeTags(userID int64, nodes []*subscription.Node) (map[
 		}
 		part, err := s.st.ListNodeTagsForUser(userID, keys[i:end])
 		if err != nil {
-			s.logger.Warn("list node tags for conditions failed, dropping tag filter", "error", err)
+			s.logger.Warn("list node tags for conditions failed, refusing expansion", "error", err)
 			return nil, false
 		}
 		for k, v := range part {
@@ -90,6 +82,10 @@ func (s *Server) handleUpdateEndpointConditions(w http.ResponseWriter, r *http.R
 	var cond subfilter.Conditions
 	if err := json.NewDecoder(r.Body).Decode(&cond); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	cond, ok = s.resolveManagedAirportConditions(w, EffectiveUserID(scope), cond)
+	if !ok {
 		return
 	}
 
@@ -130,6 +126,10 @@ func (s *Server) handlePreviewConditions(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	cond, ok = s.resolveManagedAirportConditions(w, effUID, cond)
+	if !ok {
+		return
+	}
 	// 条件预览无端点上下文,精选维度不参与(spec #70:精选是按已保存端点的候选集替换)。
 	// 宕机免疫(issue #101)与实发同口径:免疫死节点在预览中也可见/可命中。
 	// 逐级计数(issue #35):池被过滤链清空时,调用方能定位是哪一道清零。
@@ -155,4 +155,28 @@ func (s *Server) handlePreviewConditions(w http.ResponseWriter, r *http.Request)
 		"nodes":  nodeDetails,
 		"stages": stages,
 	})
+}
+
+// resolveManagedAirportConditions applies the same ownership gate to saved and draft conditions.
+func (s *Server) resolveManagedAirportConditions(w http.ResponseWriter, userID int64, cond subfilter.Conditions) (subfilter.Conditions, bool) {
+	cond = s.resolveAirportConditions(userID, cond)
+	if len(cond.AirportIDs) == 0 {
+		return cond, true
+	}
+	owned, err := s.st.ListAirportsByUser(userID)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return cond, false
+	}
+	allowed := make(map[int64]bool, len(owned))
+	for _, airport := range owned {
+		allowed[airport.ID] = true
+	}
+	for _, id := range cond.AirportIDs {
+		if id != -1 && !allowed[id] {
+			http.Error(w, "invalid airport condition", http.StatusBadRequest)
+			return cond, false
+		}
+	}
+	return cond, true
 }

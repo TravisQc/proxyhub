@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/taliove/proxyhub/internal/detection"
+	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
@@ -29,7 +29,22 @@ func (s *Server) handleTriggerDetection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := s.detectionJobs.TriggerDetection(r.Context(), req); err != nil {
+	if req.Type != "selected" && !s.requireSuperAdmin(w, r) {
+		return
+	}
+	if req.Type == "selected" {
+		ids, _, _, ok := s.selectedProbeNodes(w, r, req.NodeKeys)
+		if !ok {
+			return
+		}
+		req.NodeKeys = ids
+	}
+	scope, ok := s.mustUserScope(w, r)
+	if !ok {
+		return
+	}
+	ctx := jobs.WithRequest(r.Context(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: scope.UserID})
+	if err := s.detectionJobs.TriggerDetectionFor(ctx, EffectiveUserID(scope), req); err != nil {
 		w.WriteHeader(http.StatusConflict)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
@@ -41,6 +56,10 @@ func (s *Server) handleTriggerDetection(w http.ResponseWriter, r *http.Request) 
 
 // handleCancelDetection 取消当前检测
 func (s *Server) handleCancelDetection(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.mustUserScope(w, r)
+	if !ok {
+		return
+	}
 	if s.detectionJobs == nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		json.NewEncoder(w).Encode(map[string]string{
@@ -49,7 +68,7 @@ func (s *Server) handleCancelDetection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.detectionJobs.CancelDetection(); err != nil {
+	if err := s.detectionJobs.CancelDetectionFor(EffectiveUserID(scope)); err != nil {
 		w.WriteHeader(http.StatusConflict)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
@@ -69,7 +88,11 @@ func (s *Server) handleDetectionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status := s.detectionJobs.GetStatus()
+	scope, ok := s.mustUserScope(w, r)
+	if !ok {
+		return
+	}
+	status := s.detectionJobs.GetStatusFor(EffectiveUserID(scope))
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(status)
 }
@@ -81,7 +104,8 @@ func (s *Server) handleGetDetectionTargets(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	targets, err := s.st.GetDetectionTargetsForUser(viewScopeUserID(scope))
+	_ = scope
+	targets, err := s.st.GetDetectionTargets()
 	if err != nil {
 		s.logger.Error("get detection targets failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -95,11 +119,9 @@ func (s *Server) handleGetDetectionTargets(w http.ResponseWriter, r *http.Reques
 // handleSaveDetectionTargets 保存检测目标配置(视角驱动):
 // 超管未 impersonate = 写全局;普通用户/impersonate = 写本人覆盖(user_settings)。
 func (s *Server) handleSaveDetectionTargets(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.mustUserScope(w, r)
-	if !ok {
+	if !s.requireSuperAdmin(w, r) {
 		return
 	}
-	uid := viewScopeUserID(scope)
 	var targets []detection.Target
 
 	if err := json.NewDecoder(r.Body).Decode(&targets); err != nil {
@@ -108,12 +130,7 @@ func (s *Server) handleSaveDetectionTargets(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var err error
-	if uid == 0 {
-		err = s.st.SetDetectionTargets(targets)
-	} else {
-		err = s.st.SetDetectionTargetsForUser(uid, targets)
-	}
+	err := s.st.SetDetectionTargets(targets)
 	if err != nil {
 		s.logger.Error("save detection targets failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -124,7 +141,7 @@ func (s *Server) handleSaveDetectionTargets(w http.ResponseWriter, r *http.Reque
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
-// handleTestNode 单节点即时测试:自建按 self_node_id 查库,机场按 node_key 查池。
+// handleTestNode 按共享节点身份执行单节点测试。
 func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 	if s.detectionService == nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -132,9 +149,8 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		SelfNodeID int64  `json:"self_node_id"`
-		NodeKey    string `json:"node_key"`
-		Mode       string `json:"mode"`
+		NodeKey string `json:"node_key"`
+		Mode    string `json:"mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
@@ -146,8 +162,8 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 未给目标是参数错误(400);给了但解析不到才是资源不存在(404)
-	if req.SelfNodeID <= 0 && req.NodeKey == "" {
-		http.Error(w, "missing target: self_node_id or node_key required", http.StatusBadRequest)
+	if req.NodeKey == "" {
+		http.Error(w, "node_key is required", http.StatusBadRequest)
 		return
 	}
 	scope, ok := s.mustUserScope(w, r)
@@ -155,7 +171,7 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effUID := EffectiveUserID(scope)
-	node := s.resolveTestNode(effUID, req.SelfNodeID, req.NodeKey)
+	node := s.resolveTestNode(effUID, req.NodeKey)
 	if node == nil {
 		http.NotFound(w, r)
 		return
@@ -184,35 +200,21 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 		// 不阻断响应，测试结果仍返回
 	}
 
-	// 写回内存池，前端列表无需等下次读库即可见到最新结果（自建节点未入池时返回 false，忽略）。
+	// 写回共享事实，所有用户在下次读取时看到相同观测。
 	// 用 result.Mode 而非 req.Mode:speedtest 档结果 Mode=bandwidth,写回走带宽字段分支。
-	s.nodes.UpdateNodeTestResultForUser(effUID, node.NodeKey(), result.Mode, result.Available, result.Latency, result.DownMbps, result.UpMbps, result.FailReason, result.Error)
+	s.writeTestObservation(effUID, node.NodeKey(), result)
 
 	writeJSON(w, result)
 }
 
-// resolveTestNode 节点解析公共逻辑:自建查库 ToNode,机场查内存池(返回 nil 表示未找到或参数错误)。
-// 按属主限定用户空间(多租户):自建查本人表,机场查本人池分片;命中他人资源一律 nil(404)。
-// nodeKey 分支查 serve-time 合并后的池(mergeSelfHosted):自建节点不入原始池,
-// 只经合并出现——测速页等只按 node_key 寻址的调用方(不带 self_node_id)对自建
-// 节点会 404(生产实测:proxy-latency 对自建节点 404)。
-func (s *Server) resolveTestNode(userID, selfNodeID int64, nodeKey string) *subscription.Node {
-	switch {
-	case selfNodeID > 0:
-		all, err := s.st.ListAllSelfHostedNodesByUser(userID)
-		if err != nil {
-			return nil
-		}
-		for _, n := range all {
-			if n.ID == selfNodeID {
-				return n.ToNode()
-			}
-		}
-	case nodeKey != "":
-		for _, n := range s.mergeSelfHosted(s.nodes.NodesForUser(userID), userID) {
-			if n.NodeKey() == nodeKey {
-				return n
-			}
+// resolveTestNode returns a copy of a live, enabled shared configuration.
+func (s *Server) resolveTestNode(_ int64, nodeKey string) *subscription.Node {
+	if nodeKey == "" {
+		return nil
+	}
+	for _, n := range s.nodes.Nodes() {
+		if n.NodeKey() == nodeKey && !n.Stale && !n.GlobalDisabled {
+			return subscription.CloneNode(n)
 		}
 	}
 	return nil
@@ -230,25 +232,14 @@ func (s *Server) handleTestNodeStream(w http.ResponseWriter, r *http.Request) {
 
 	// query 解析
 	q := r.URL.Query()
-	selfNodeIDStr := q.Get("self_node_id")
 	nodeKey := q.Get("node_key")
-
-	var selfNodeID int64
-	if selfNodeIDStr != "" {
-		var err error
-		selfNodeID, err = strconv.ParseInt(selfNodeIDStr, 10, 64)
-		if err != nil {
-			http.Error(w, "invalid self_node_id", http.StatusBadRequest)
-			return
-		}
-	}
 
 	scope, ok := s.mustUserScope(w, r)
 	if !ok {
 		return
 	}
 	effUID := EffectiveUserID(scope)
-	node := s.resolveTestNode(effUID, selfNodeID, nodeKey)
+	node := s.resolveTestNode(effUID, nodeKey)
 	if node == nil {
 		http.NotFound(w, r)
 		return
@@ -294,7 +285,7 @@ func (s *Server) handleTestNodeStream(w http.ResponseWriter, r *http.Request) {
 	if err := s.st.SaveTestResultForUser(effUID, node.NodeKey(), node.Name, node.Source, result); err != nil {
 		s.logger.Warn("save test result failed", "error", err)
 	}
-	s.nodes.UpdateNodeTestResultForUser(effUID, node.NodeKey(), "bandwidth", result.Available, result.Latency, result.DownMbps, result.UpMbps, "", "")
+	s.writeTestObservation(effUID, node.NodeKey(), result)
 
 	// done 帧(包含最终 TestResult 全字段)
 	emit("done", map[string]any{
@@ -321,22 +312,13 @@ func (s *Server) handleNodeExamStream(w http.ResponseWriter, r *http.Request) {
 
 	q := r.URL.Query()
 	nodeKey := q.Get("node_key")
-	var selfNodeID int64
-	if v := q.Get("self_node_id"); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			http.Error(w, "invalid self_node_id", http.StatusBadRequest)
-			return
-		}
-		selfNodeID = id
-	}
 
 	scope, ok := s.mustUserScope(w, r)
 	if !ok {
 		return
 	}
 	effUID := EffectiveUserID(scope)
-	node := s.resolveTestNode(effUID, selfNodeID, nodeKey)
+	node := s.resolveTestNode(effUID, nodeKey)
 	if node == nil {
 		http.NotFound(w, r)
 		return
@@ -372,9 +354,12 @@ func (s *Server) handleNodeExamStream(w http.ResponseWriter, r *http.Request) {
 	// 任务按属主分片(多租户):同节点不同用户各自单实例。
 	var sub *detection.ExamSubscription
 	if q.Get("force") == "1" {
-		sub = s.examJobs.OpenForceFor(effUID, node.NodeKey(), node)
+		if !s.requireSuperAdmin(w, r) {
+			return
+		}
+		sub = s.examJobs.OpenForceRequestFor(r.Context(), effUID, node.NodeKey(), node)
 	} else {
-		sub = s.examJobs.OpenFor(effUID, node.NodeKey(), node)
+		sub = s.examJobs.OpenRequestFor(r.Context(), effUID, node.NodeKey(), node)
 	}
 	defer sub.Close()
 
@@ -405,6 +390,9 @@ func (s *Server) handleNodeExamStream(w http.ResponseWriter, r *http.Request) {
 // handleNodeExamCancel 取消某节点的进行中体检任务:取消任务 ctx、推 cancelled 事件、不落历史。
 // 无进行中任务返回 409。
 func (s *Server) handleNodeExamCancel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSuperAdmin(w, r) {
+		return
+	}
 	if s.detectionService == nil || s.examJobs == nil {
 		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "detection service not initialized"})
 		return
@@ -417,7 +405,7 @@ func (s *Server) handleNodeExamCancel(w http.ResponseWriter, r *http.Request) {
 	effUID := EffectiveUserID(scope)
 	nodeKey := s.resolveExamNodeKey(effUID, r)
 	if nodeKey == "" {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "missing node_key or self_node_id"})
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "node_key is required"})
 		return
 	}
 
@@ -429,22 +417,13 @@ func (s *Server) handleNodeExamCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"status": "cancelled"})
 }
 
-// resolveExamNodeKey 从 query 解析体检历史的 node_key:显式 node_key 优先,
-// 否则用 self_node_id 解析出对应节点的 NodeKey(节点已不在池中则返回空)。
-// 显式 node_key 原样返回:读侧已按属主过滤历史(多租户),key 本身不构成泄露;
-// self_node_id 路径按属主限定(他人自建节点解析不到)。
+// resolveExamNodeKey resolves the stable shared identity supplied by the caller.
 func (s *Server) resolveExamNodeKey(userID int64, r *http.Request) string {
 	q := r.URL.Query()
 	if nk := q.Get("node_key"); nk != "" {
 		return nk
 	}
-	if v := q.Get("self_node_id"); v != "" {
-		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
-			if node := s.resolveTestNode(userID, id, ""); node != nil {
-				return node.NodeKey()
-			}
-		}
-	}
+
 	return ""
 }
 
@@ -457,7 +436,7 @@ func (s *Server) handleGetExamLatest(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeKey := s.resolveExamNodeKey(EffectiveUserID(scope), r)
 	if nodeKey == "" {
-		http.Error(w, "missing node_key or self_node_id", http.StatusBadRequest)
+		http.Error(w, "node_key is required", http.StatusBadRequest)
 		return
 	}
 	entry, err := s.st.LatestCompleteExamHistoryForUser(EffectiveUserID(scope), nodeKey)
@@ -478,7 +457,7 @@ func (s *Server) handleGetExamHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeKey := s.resolveExamNodeKey(EffectiveUserID(scope), r)
 	if nodeKey == "" {
-		http.Error(w, "missing node_key or self_node_id", http.StatusBadRequest)
+		http.Error(w, "node_key is required", http.StatusBadRequest)
 		return
 	}
 	list, err := s.st.ListCompleteExamHistoryForUser(EffectiveUserID(scope), nodeKey)
@@ -491,7 +470,7 @@ func (s *Server) handleGetExamHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleBatchExam 启动批量体检:node_keys 为空则对全部节点体检。
-// 按请求者用户空间(多租户):"全部"= 本人池分片;任务按属主分片,互不干扰。
+// 普通用户必须明确选择节点;超管可执行全池。私人父任务按属主隔离,实际探针共享。
 func (s *Server) handleBatchExam(w http.ResponseWriter, r *http.Request) {
 	if s.detectionService == nil || s.batchExamJobs == nil {
 		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "detection service not initialized"})
@@ -520,29 +499,12 @@ func (s *Server) handleBatchExam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// node_keys 为空时对本人池全部节点体检
-	pool := s.nodes.NodesForUser(effUID)
-	nodeKeys := req.NodeKeys
-	scope := "selected"
-	if len(nodeKeys) == 0 {
-		scope = "all"
-		for _, n := range pool {
-			nodeKeys = append(nodeKeys, n.NodeKey())
-		}
+	nodeKeys, nodes, scope, selected := s.selectedProbeNodes(w, r, req.NodeKeys)
+	if !selected {
+		return
 	}
 
-	// 收集活节点(含凭证,限本人池)
-	var nodes []*subscription.Node
-	for _, nk := range nodeKeys {
-		for _, n := range pool {
-			if n.NodeKey() == nk {
-				nodes = append(nodes, n)
-				break
-			}
-		}
-	}
-
-	key, err := s.batchExamJobs.StartFor(effUID, nodeKeys, nodes, scope, req.Mode)
+	key, err := s.batchExamJobs.StartRequestFor(r.Context(), effUID, nodeKeys, nodes, scope, req.Mode)
 	if err != nil {
 		s.logger.Error("start batch exam failed", "error", err)
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error()})
@@ -552,42 +514,29 @@ func (s *Server) handleBatchExam(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"status": "started", "key": key})
 }
 
-// TriggerScheduledExamAll 定时「全员补齐」(spec-node-info-backfill;CONTEXT「检查动作」):
-// 对每个池非空的用户发起 batch_exam mode=backfill(scope=all),等价逐用户点一次「补齐信息」。
-// 由 jobs.Scheduler 在 schedule_exam_time 到点调用;单用户启动冲突(已在跑)记日志继续,不中断其余用户。
+// TriggerScheduledExamAll submits a single global backfill orchestration.
 func (s *Server) TriggerScheduledExamAll() {
 	if s.batchExamJobs == nil {
 		return
 	}
-	users, err := s.st.ListUsers()
+	last, err := s.st.GetLatestJobByKindKeyForUser(0, "scheduled_batch_exam", "scheduled_batch_exam")
 	if err != nil {
-		s.logger.Error("scheduled exam all: list users failed", "error", err)
+		s.logger.Error("scheduled exam: check previous execution failed", "error", err)
 		return
 	}
-	for _, u := range users {
-		// 按用户去重(pre-push 评审 MEDIUM):该用户当天已有 batch_exam 记录
-		// (手动补齐/体检或今晚已跑)则跳过他本人,不影响其他用户。
-		last, err := s.st.GetLatestJobByKindKeyForUser(u.ID, "batch_exam", "batch_exam")
-		if err != nil {
-			s.logger.Warn("scheduled exam all: check last job failed, skip user", "user_id", u.ID, "error", err)
-			continue
-		}
-		if last != nil && sameDayLocal(last.CreatedAt, time.Now()) {
-			continue
-		}
-		pool := s.nodes.NodesForUser(u.ID)
-		if len(pool) == 0 {
-			continue
-		}
-		nodeKeys := make([]string, 0, len(pool))
-		for _, n := range pool {
-			nodeKeys = append(nodeKeys, n.NodeKey())
-		}
-		if _, err := s.batchExamJobs.StartFor(u.ID, nodeKeys, pool, "all", detection.BatchExamModeBackfill); err != nil {
-			s.logger.Warn("scheduled exam all: start failed", "user_id", u.ID, "error", err)
-			continue
-		}
-		s.logger.Info("scheduled exam all started", "user_id", u.ID, "nodes", len(nodeKeys))
+	if last != nil && sameDayLocal(last.CreatedAt, time.Now()) {
+		return
+	}
+	pool := filterStaleNodes(s.nodes.Nodes())
+	if len(pool) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(pool))
+	for _, n := range pool {
+		keys = append(keys, n.NodeKey())
+	}
+	if _, err := s.batchExamJobs.StartScheduled(keys, pool, detection.BatchExamModeBackfill); err != nil {
+		s.logger.Warn("scheduled exam: start failed", "error", err)
 	}
 }
 
@@ -680,7 +629,7 @@ func (s *Server) handleBatchExamCancel(w http.ResponseWriter, r *http.Request) {
 
 // handleBatchSpeedtest 启动批量快速测速:对勾选节点逐个测基准下行(与体检基准行同口径)。
 // node_keys 为空则对全部节点测速。
-// 按请求者用户空间(多租户):"全部"= 本人池分片;任务按属主分片,互不干扰。
+// 普通用户必须明确选择节点;超管可执行全池。私人父任务按属主隔离,实际探针共享。
 func (s *Server) handleBatchSpeedtest(w http.ResponseWriter, r *http.Request) {
 	if s.detectionService == nil || s.speedtestJobs == nil {
 		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "detection service not initialized"})
@@ -700,29 +649,12 @@ func (s *Server) handleBatchSpeedtest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// node_keys 为空时对本人池全部节点测速
-	pool := s.nodes.NodesForUser(effUID)
-	nodeKeys := req.NodeKeys
-	scope := "selected"
-	if len(nodeKeys) == 0 {
-		scope = "all"
-		for _, n := range pool {
-			nodeKeys = append(nodeKeys, n.NodeKey())
-		}
+	nodeKeys, nodes, scope, selected := s.selectedProbeNodes(w, r, req.NodeKeys)
+	if !selected {
+		return
 	}
 
-	// 收集活节点(含凭证,限本人池)
-	var nodes []*subscription.Node
-	for _, nk := range nodeKeys {
-		for _, n := range pool {
-			if n.NodeKey() == nk {
-				nodes = append(nodes, n)
-				break
-			}
-		}
-	}
-
-	key, err := s.speedtestJobs.StartFor(effUID, nodeKeys, nodes, scope)
+	key, err := s.speedtestJobs.StartRequestFor(r.Context(), effUID, nodeKeys, nodes, scope)
 	if err != nil {
 		s.logger.Error("start batch speedtest failed", "error", err)
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error()})

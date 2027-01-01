@@ -172,15 +172,19 @@ func (o *Orchestrator) RunTest(ctx context.Context, run *TestRun, airportName st
 	poolHasNodes := false
 
 	if o.poolOps != nil {
-		// 池查询和池空补救共用同一属主,不能借用另一用户同名机场的节点。
-		ownerID, err := o.store.GetAirportUserID(ctx, run.AirportID)
-		if err != nil {
-			return nil, fmt.Errorf("resolve airport owner: %w", err)
+		airport := run.AirportSnapshot
+		if airport == nil {
+			var err error
+			airport, err = o.store.GetAirportSnapshot(ctx, run.AirportID)
+			if err != nil {
+				return nil, fmt.Errorf("resolve airport snapshot: %w", err)
+			}
 		}
-		poolNodes, err := o.poolOps.LoadPoolBySource(ownerID, airportName)
+		poolNodes, err := o.poolOps.LoadPoolByAirport(run.AirportID)
 		if err != nil {
-			return nil, fmt.Errorf("load pool by source: %w", err)
+			return nil, fmt.Errorf("load airport contributions: %w", err)
 		}
+
 		poolHasNodes = len(poolNodes) > 0
 
 		if poolHasNodes {
@@ -201,14 +205,14 @@ func (o *Orchestrator) RunTest(ctx context.Context, run *TestRun, airportName st
 				}
 				return run, nil
 			}
-			// 拉取内容不带属主,入池和检活写回前均以机场属主为准。
-			for _, n := range fetchedNodes {
-				n.UserID = ownerID
+			if err := o.poolOps.CommitAirportNodes(ctx, airport, fetchedNodes); err != nil {
+				return nil, fmt.Errorf("commit airport snapshot: %w", err)
 			}
-			if err := o.poolOps.UpsertAirportNodes(ctx, airportName, ownerID, fetchedNodes); err != nil {
-				return nil, fmt.Errorf("upsert airport nodes: %w", err)
+			nodesToTest, err = o.poolOps.LoadPoolByAirport(run.AirportID)
+			if err != nil {
+				return nil, fmt.Errorf("load accepted airport snapshot: %w", err)
 			}
-			nodesToTest = fetchedNodes
+
 		}
 	} else {
 		// 无poolOps(兼容旧测试):用传入节点
@@ -268,7 +272,12 @@ func (o *Orchestrator) RunTest(ctx context.Context, run *TestRun, airportName st
 		},
 	})
 	if err != nil {
-		return nil, err
+		run.Status = StatusFailed
+		run.ErrorMessage = "health probes deferred; retry later"
+		if saveErr := o.store.UpdateTestRun(pctx, run); saveErr != nil {
+			return nil, saveErr
+		}
+		return run, err
 	}
 	// 取消:已写回结果不回滚,run 标 cancelled 并保留已产出诊断数据,不再评分
 	if ctx.Err() != nil {

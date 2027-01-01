@@ -86,7 +86,7 @@ func (d *Detector) requestViaProxy(ctx context.Context, proxyAdapter *ProxyAdapt
 	}
 
 	client := &http.Client{
-		Transport: transport,
+		Transport: d.probeTransport(transport),
 		Timeout:   d.requestTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {

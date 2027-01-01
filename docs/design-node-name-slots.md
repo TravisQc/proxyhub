@@ -3,22 +3,14 @@
 ## 概述
 
 把节点命名从"名字绑在节点上"翻转为"**名字是用户资产(槽位),节点是临时工**":
-用户拥有的是一组名字,每个名字指向当前占用它的节点(node_key)。订阅生成时实时
+用户拥有的是一组名字,每个名字指向当前占用它的节点(node_id,旧 API 字段 node_key 是临时别名)。订阅生成时实时
 解析命名链,改名/转移立即生效;节点不行了就换一个顶上,订阅输出里的名字保持不变。
 
 配套订阅节点监控:对用户订阅实际下发的节点做 5 分钟 TCP 探活,异常走飞书告警;
 宕机节点**不下架**(仍下发,用户可见"它还在,只是不可用"),并可按订阅地址开启
 一个**虚拟状态节点**展示当前健康状况。
 
-动机与痛点(现状代码事实):
-
-- 改名只写库不碰内存池,要等下一轮机场刷新才生效(`handlers_overrides.go` 只调
-  `SetNodeOverrideForUser`;覆盖层唯一生效点是 `aggregator.go` 刷新路径)。
-- `NodeKey = server:port[:SNI]`,机场换 IP/端口即静默孤儿化,无任何提示。
-- `standardize_names` 开启时,刷新会把手动改名无条件冲掉
-  (`standardizer.go: StandardizeNodes` 不感知覆盖层),`aggregator.go:614` 注释
-  声称的保护并不成立——本设计顺带修复。
-- 同名无约束,订阅里可撞名。
+节点身份来自完整有效连接配置,与地址键、机场名和用户展示名无关。个人槽位、别名、地区覆盖只在读取时叠加到深复制的共享节点,不回写共享对象。两个用户可以给同一节点不同命名。
 
 ## 命名链(下发时实时求值)
 
@@ -42,7 +34,7 @@ CREATE TABLE IF NOT EXISTS name_slots (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,  -- 槽位身份(issue #112):与名字解耦
   user_id    INTEGER NOT NULL,
   name       TEXT    NOT NULL,
-  node_key   TEXT    NOT NULL DEFAULT '',  -- 空串 = 预建空槽(先起名后挑节点)
+  node_key   TEXT    NOT NULL DEFAULT '',  -- 保存稳定 node_id;空串 = 预建空槽
   created_at TIMESTAMP NOT NULL,
   updated_at TIMESTAMP NOT NULL
 );
@@ -76,7 +68,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_name_slots_node
    其余行**保留在 `node_overrides` 不动**,在名称管理界面"待处理冲突"区露出,
    提供"认领为槽位(改名)"/"放弃(清除覆盖)"两个动作——不替用户猜。
 3. 迁移成功的行清掉 `display_name`(保留行,因 region/favorite 可能仍在用)。
-4. 旧列保留不删表,回滚安全。
+4. 共享池迁移将引用按原用户/机场/旧键映射为 node_id。歧义、退役自建和合并冲突保留失效原因,不任选节点。升级回滚需恢复升级前完整备份,不能直接使用旧二进制打开新库。
 
 ## 订阅生成链路改动
 
@@ -84,7 +76,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_name_slots_node
 
 ```
 内存池 -> 精选/条件/白黑名单/屏蔽(照旧)
-       -> stale 剔除(照旧;槽位节点 stale 同样剔除,走空槽告警)
+       -> 下架/全站禁用先于个人候选集剔除(槽位与免疫不豁免)
        -> 可用性/延迟过滤:【监控集合免疫】curated 节点跳过,其余照旧
        -> 命名链求值(alias > 槽位 > 模板 > 原名,实时)
        -> 虚拟状态节点注入(开关开启时,见下)
@@ -183,7 +175,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_name_slots_node
 - 监控总开关默认关、虚拟状态节点默认关:存量实例行为不变。
 - 无槽位用户:命名链退化为现状(alias > 模板 > 原名)。
 - 标准化跳过槽位节点属于 bug 修复,在变更日志中明示。
-- 迁移幂等可重入;旧 `display_name` 列保留,回滚安全。
+- 迁移幂等可重入;身份与个人引用冲突保持可解释,回滚遵循完整备份恢复规则。
 
 ## 验收标准
 
@@ -202,3 +194,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_name_slots_node
 - ICMP ping 可选探针(需 `CAP_NET_RAW`,部署文档补充)。
 - 延迟阈值/劣化告警(先积累打点数据再定阈值)。
 - 虚拟节点多行展示(流量/到期等,仿机场信息节点)。
+
+## 共享检测与私人通知
+
+监控先按每个用户实际下发集合计算,再按 node_id 经统一协调器与预算探测。共享层仅保存检测事实;免疫集合、通知名称、订阅地址与虚拟状态节点按用户计算。最后来源撤回或全站禁用优先于免疫,同配置回归复用原 ID 与槽位。

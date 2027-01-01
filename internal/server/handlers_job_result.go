@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/store"
@@ -104,7 +105,7 @@ func (s *Server) handleGetJobResult(w http.ResponseWriter, r *http.Request) {
 		if run == nil {
 			res.Reason = jobResultReasonNoReport
 		}
-	case "exam":
+	case "exam", "exam_stability":
 		report, err := s.examReportForJob(rec, rec.Key)
 		if err != nil {
 			s.logger.Error("get exam report for job failed", "job_id", rec.ID, "error", err)
@@ -116,7 +117,7 @@ func (s *Server) handleGetJobResult(w http.ResponseWriter, r *http.Request) {
 		} else {
 			res.Reason = jobResultReasonNoReport
 		}
-	case "batch_exam":
+	case "batch_exam", "batch_stability", "scheduled_batch_exam":
 		var p batchExamResultParams
 		if len(rec.Params) > 0 {
 			if err := json.Unmarshal(rec.Params, &p); err != nil {
@@ -150,6 +151,13 @@ func (s *Server) handleGetJobResult(w http.ResponseWriter, r *http.Request) {
 // (任务结果关联后的新数据);无则回退任务时间窗 [created_at, updated_at] 内最新
 // 一条旧数据并标记 Fallback;窗口内亦无记录返回 nil(如任务被中断)。
 func (s *Server) examReportForJob(rec *jobs.Record, nodeKey string) (*ExamJobReport, error) {
+	if strings.HasPrefix(nodeKey, "node_") {
+		entry, err := s.st.SharedExamHistoryForJob(rec, nodeKey)
+		if err != nil || entry == nil {
+			return nil, err
+		}
+		return &ExamJobReport{NodeKey: nodeKey, Entry: entry}, nil
+	}
 	entry, err := s.st.ExamHistoryByJobForUser(rec.UserID, nodeKey, rec.ID)
 	if err != nil {
 		return nil, err

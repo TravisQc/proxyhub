@@ -22,6 +22,12 @@
         <el-table-column label="标识" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ scopeLabel(row) }}</template>
         </el-table-column>
+        <el-table-column label="作用域" width="130">
+          <template #default="{ row }"
+            >{{ row.scope === 'shared' ? '共享执行' : '个人任务'
+            }}{{ row.attached ? '（已附加）' : '' }}</template
+          >
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="statusMeta(row.status).tag" size="small">{{
@@ -40,7 +46,11 @@
         </el-table-column>
         <el-table-column label="操作" width="90">
           <template #default="{ row }">
-            <el-button v-if="isRunning(row.status)" link type="warning" @click.stop="onCancel(row)"
+            <el-button
+              v-if="isRunning(row.status) && (row.scope !== 'shared' || authStore.isSuperAdmin)"
+              link
+              type="warning"
+              @click.stop="onCancel(row)"
               >取消</el-button
             >
           </template>
@@ -180,6 +190,7 @@ const reload = async () => {
 }
 
 const onCancel = async (row: Job) => {
+  if (row.scope === 'shared' && !authStore.isSuperAdmin) return
   try {
     await cancelJob(row.kind, row.key)
     ElMessage.success('已发送取消')

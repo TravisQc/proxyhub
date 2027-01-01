@@ -53,7 +53,7 @@
 <script setup lang="ts">
 import { ArrowDown, DocumentCopy, Grid } from '@element-plus/icons-vue'
 import { canShare, type TestCommand } from './node-table-utils'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 withDefaults(
   defineProps<{

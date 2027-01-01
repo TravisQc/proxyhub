@@ -95,7 +95,7 @@ func (s *sampleReader) TotalBytes() int64 { return s.totalBytes }
 // TestBandwidthStream 流式带宽测试:下行+上行各自采样,通过 onSample 实时回调瞬时速率。
 // 返回最终聚合 TestResult(双阈值判定,与 SSE 端点/即时测试共用同一实现)。
 // 各方向独立 DirTimeoutSec 超时;方向超时但已下够数据时用已采样字节算平均速率视为完成。
-func (d *Detector) TestBandwidthStream(ctx context.Context, node *subscription.Node, onSample func(Sample)) TestResult {
+func (d *Detector) TestBandwidthStreamRaw(ctx context.Context, node *subscription.Node, onSample func(Sample)) TestResult {
 	cfg := d.resolveBandwidthConfig()
 	// 下行:配置的 URL 优先,后接内置回退点(节点出口被 Cloudflare 风控时自动换点)
 	downURLs := append([]string{cfg.DownURL}, downloadFallbackURLs...)
@@ -186,9 +186,9 @@ func (d *Detector) streamBandwidthTest(ctx context.Context, node *subscription.N
 }
 
 // streamClient 流式测速专用 HTTP 客户端:不设 Timeout,全靠 ctx 控制(避免与单方向超时打架)。
-func streamClient(adapter *ProxyAdapter) *http.Client {
+func (d *Detector) streamClient(adapter *ProxyAdapter) *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{DialContext: adapter.DialContext},
+		Transport: d.probeTransport(&http.Transport{DialContext: adapter.DialContext}),
 		// Timeout 留 0:流式下载可能持续数十秒,靠 request 的 ctx 单方向超时兜底
 	}
 }
@@ -197,7 +197,7 @@ func streamClient(adapter *ProxyAdapter) *http.Client {
 // 然后从它持续读取 testDur 时长(数据源 EOF 就重新请求续传,保证快节点也填满整段时长)。
 // 速率 = 该时长内读取的总字节 / 实际耗时。dirHardTimeout 是防卡死的硬上限。
 func (d *Detector) streamDownload(ctx context.Context, adapter *ProxyAdapter, urls []string, testDur, dirHardTimeout time.Duration, onSample func(Sample)) (float64, error) {
-	client := streamClient(adapter)
+	client := d.streamClient(adapter)
 
 	// dirHardTimeout 作硬上限兜底(含探测耗时),防链路卡死
 	dctx, cancel := context.WithTimeout(ctx, dirHardTimeout)
@@ -299,7 +299,7 @@ func (d *Detector) streamUpload(ctx context.Context, adapter *ProxyAdapter, url 
 	dataSrc := &durationReader{deadline: start.Add(testDur), remaining: int64(maxBytes)}
 	sr := newSampleReader(dataSrc, "upload", start, onSample)
 
-	client := streamClient(adapter)
+	client := d.streamClient(adapter)
 	req, err := http.NewRequestWithContext(uctx, "POST", url, sr)
 	if err != nil {
 		return 0, err

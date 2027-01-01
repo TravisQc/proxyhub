@@ -441,12 +441,20 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 普通用户:只落租户级键;超管专属键忽略(记日志,不报错)
-	for key, val := range envelope.Settings {
+	// 先完整授权再写入,避免混合请求部分生效。
+	for key := range envelope.Settings {
 		if !tenantSettingKeys[key] {
-			s.logger.Warn("non-admin settings key rejected for regular user", "key", key, "user_id", uid)
-			continue
+			http.Error(w, "super admin required", http.StatusForbidden)
+			return
 		}
+	}
+	for _, key := range envelope.Reset {
+		if !tenantSettingKeys[key] {
+			http.Error(w, "super admin required", http.StatusForbidden)
+			return
+		}
+	}
+	for key, val := range envelope.Settings {
 		if err := s.st.SetUserSetting(uid, key, val); err != nil {
 			s.logger.Error("save user setting failed", "key", key, "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -454,9 +462,6 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, key := range envelope.Reset {
-		if !tenantSettingKeys[key] {
-			continue
-		}
 		if err := s.st.DeleteUserSetting(uid, key); err != nil {
 			s.logger.Error("reset user setting failed", "key", key, "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -476,14 +481,14 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effUID := EffectiveUserID(scope)
-	nodes := s.mergeSelfHosted(s.nodes.NodesForUser(effUID), effUID)
+	nodes := s.personalNodeView(s.nodes.NodesForUser(effUID), effUID)
 
 	// 统计在架节点:availableNodes/totalNodes 均排除下架节点
 	availableCount := 0
 	totalCount := 0
 	totalLatency := 0
 	for _, n := range nodes {
-		if n.Stale {
+		if n.Stale || n.GlobalDisabled {
 			continue
 		}
 		totalCount++
@@ -530,7 +535,7 @@ func (s *Server) handleManualRefresh(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	jobID, key, started, err := s.nodes.StartRefreshJobForUser(EffectiveUserID(scope), store.RefreshTriggerManual)
+	jobID, key, started, err := s.startRefreshRequest(r.Context(), EffectiveUserID(scope), store.RefreshTriggerManual, 0)
 	if err != nil {
 		if errors.Is(err, aggregator.ErrRefreshConflict) {
 			http.Error(w, "conflicts with a running single-airport refresh", http.StatusConflict)
@@ -687,7 +692,7 @@ func (s *Server) handleAirportRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID, key, started, err := s.nodes.StartAirportRefreshJobForUser(EffectiveUserID(scope), store.RefreshTriggerManual, id)
+	jobID, key, started, err := s.startRefreshRequest(r.Context(), EffectiveUserID(scope), store.RefreshTriggerManual, id)
 	if err != nil {
 		if errors.Is(err, aggregator.ErrRefreshConflict) {
 			http.Error(w, "conflicts with a running full refresh", http.StatusConflict)

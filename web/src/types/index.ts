@@ -29,10 +29,10 @@ export interface Endpoint {
   grace_expires_at?: string
   // 精选节点集(issue #80,后端 issue #79):NodeKey 数组的 JSON 字符串;
   // ''=未配置=全量,解析失败按空(与后端 endpointNodePicks 降级语义一致)。
-  // NodeKey = server:port(节点 SNI 非空时 server:port:sni),改名仍命中、下架自然失效。
+  // 身份与地址、来源、展示名无关;失效引用保留限制,不会扩大为全量。
   node_picks?: string
   // 精选配置损坏标记(issue #91):node_picks 非空但解析失败,
-  // 下发已 fail-open 降级为全量;列表据此显示异常标记
+  // 下发保留限制并返回空集;列表据此显示异常标记
   picks_error?: boolean
   // 会下发集合的可用性汇总(列表接口加性附加,池状态实时算,见 ADR 0028 决策 2)
   availability?: { available: number; total: number }
@@ -41,6 +41,8 @@ export interface Endpoint {
 // SubscriptionConditions 订阅地址的节点范围筛选条件(与 Go 侧 subfilter.Conditions 对齐)。
 // 机场/地区/关键词各维度跨维度 AND;机场、地区维度内 OR;标签维度内 AND(全含才命中)。
 export interface SubscriptionConditions {
+  airport_ids?: number[]
+  invalid_airports?: string[]
   airports: string[]
   regions: string[]
   tags: string[]
@@ -48,7 +50,7 @@ export interface SubscriptionConditions {
 }
 
 // NodePick 订阅地址精选项(issue #85 对象形态,与 Go 侧 store.NodePick 对齐):
-// key = NodeKey;alias 可选,非空时是该订阅下发命名链的最终层(仅本订阅生效),
+// key = 稳定 node_id;alias 可选,非空时是该订阅下发命名链的最终层(仅本订阅生效),
 // 留空 = 跟随命名链(标准化/改名覆盖 → 订阅级模板)。
 export interface NodePick {
   key: string
@@ -89,7 +91,12 @@ export interface Node {
   source: string
   latency: number
   available: boolean
+  // 服务端生成的稳定不透明身份;node_key 是迁移期同值别名。
+  node_id?: string
   node_key: string
+  origin_count?: number
+  global_disabled?: boolean
+  probe_status?: 'queued' | 'running' | 'done' | 'never'
   blocked: boolean
   // 节点收藏(issue #83):展示层星标,服务端持久(node_overrides.favorite),
   // 不参与订阅过滤链;老后端/未透出时缺省,按未收藏处理
@@ -143,6 +150,7 @@ export interface NodePage {
 export interface NodeListParams {
   page?: number
   page_size?: number
+  airport_id?: number // 本人机场的来源关系
   source?: string // 机场名，子串模糊匹配
   keyword?: string // 名称片段或地区（地区码/地区中文名）
 }
@@ -150,30 +158,6 @@ export interface NodeListParams {
 export interface RegionOption {
   code: string
   name: string
-}
-
-export interface SelfNode {
-  id: number
-  name: string
-  protocol: string // ss | trojan | vmess | vless
-  server: string
-  port: number
-  uuid: string
-  password: string
-  cipher: string
-  alter_id: number
-  network: string
-  tls: boolean
-  grpc_service_name: string
-  grpc_authority?: string
-  // VLESS Reality / TLS 参数(issue #90:分享链接导入保真,见 ADR 0043);
-  // 空串/缺省 = 非 reality。后端 UPDATE 不含这些列(编辑不覆盖),表单只读展示。
-  sni?: string
-  flow?: string // xtls-rprx-vision
-  reality_public_key?: string // 分享链接 pbk
-  reality_short_id?: string // 分享链接 sid
-  client_fingerprint?: string // 分享链接 fp,如 chrome
-  enabled: boolean
 }
 
 export interface SystemSettings {
@@ -295,6 +279,8 @@ export interface ExamRegionSpeedMetrics {
 
 // 深度体检 - 单目标解锁判定结果(复用后端 detection.Result;level/region 仅专用判定填充)
 export interface ExamUnlockResult {
+  // 服务端生成的稳定不透明身份;node_key 是迁移期同值别名。
+  node_id?: string
   node_key: string
   target_name: string
   available: boolean
@@ -356,6 +342,8 @@ export interface ExamReport {
 // 深度体检历史记录(后端 store.ExamHistoryEntry;report 已从 JSON 解析)
 export interface ExamHistoryEntry {
   id: number
+  // 服务端生成的稳定不透明身份;node_key 是迁移期同值别名。
+  node_id?: string
   node_key: string
   report: ExamReport
   // job_id 产出本记录的 jobs 任务 id(ticket 0022;0/缺省 = 任务结果关联前的旧数据)

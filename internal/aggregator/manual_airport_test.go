@@ -30,13 +30,14 @@ func manualNodeFixture(source string) *subscription.Node {
 func TestFullRefresh_ManualAirportNodesSurvive(t *testing.T) {
 	agg, st := newTestAggregator(t)
 
-	if _, err := st.CreateManualAirportForUser(0, "手动机场"); err != nil {
+	manualAirport, err := st.CreateManualAirportForUser(0, "手动机场")
+	if err != nil {
 		t.Fatalf("create manual airport: %v", err)
 	}
 	// 预置手动机场节点入池(内存 + DB 快照)
 	manual := manualNodeFixture("手动机场")
 	agg.SetNodesForUser(0, []*subscription.Node{manual})
-	if err := st.SaveNodePool(agg.Nodes()); err != nil {
+	if err := saveSharedPoolFixture(st, agg.Nodes()); err != nil {
 		t.Fatalf("SaveNodePool: %v", err)
 	}
 
@@ -52,7 +53,7 @@ func TestFullRefresh_ManualAirportNodesSurvive(t *testing.T) {
 
 	var found *subscription.Node
 	for _, n := range agg.Nodes() {
-		if n.Source == "手动机场" {
+		if hasOrigin(n, manualAirport.ID) {
 			found = n
 		}
 	}
@@ -64,13 +65,13 @@ func TestFullRefresh_ManualAirportNodesSurvive(t *testing.T) {
 	}
 
 	// DB 快照同样保留且不 stale
-	persisted, err := st.LoadNodePool()
+	persisted, err := st.LoadSharedNodePool()
 	if err != nil {
 		t.Fatalf("LoadNodePool: %v", err)
 	}
 	var dbFound *subscription.Node
 	for _, n := range persisted {
-		if n.Source == "手动机场" {
+		if hasOrigin(n, manualAirport.ID) {
 			dbFound = n
 		}
 	}
@@ -161,53 +162,57 @@ func TestRefresh_NoUsageHeadersKeepsExisting(t *testing.T) {
 	}
 }
 
-// TestPurgeAirportNodes_ManualExempt 清空豁免手动机场节点(2026-07-29 决策):
-// 手动机场无 URL 可拉,清空后永不回来;拉取型机场节点照常清除。
-func TestPurgeAirportNodes_ManualExempt(t *testing.T) {
+// TestPurgeAirportNodes_ManualOriginRetained verifies that clear withdraws only URL origins.
+func TestPurgeAirportNodes_ManualOriginRetained(t *testing.T) {
 	agg, st := newTestAggregator(t)
-
-	if _, err := st.CreateManualAirportForUser(0, "手动机场"); err != nil {
-		t.Fatalf("create manual airport: %v", err)
+	manual, err := st.CreateManualAirportForUser(7, "手动机场")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := st.CreateAirport("拉取机场", "https://example.com/sub"); err != nil {
-		t.Fatalf("CreateAirport: %v", err)
+	remote, err := st.CreateAirport("拉取机场", "https://example.com/sub")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	agg.SetNodesForUser(0, []*subscription.Node{
-		manualNodeFixture("手动机场"),
-		{Name: "拉取 01", Type: "trojan", Server: "url1.example.com", Port: 443, Password: "pw", Source: "拉取机场"},
-		{Name: "自建 01", Type: "trojan", Server: "self1.example.com", Port: 443, Password: "pw", Source: subscription.SourceSelfHosted},
-	})
-	if err := st.SaveNodePool(agg.Nodes()); err != nil {
-		t.Fatalf("SaveNodePool: %v", err)
+	manualNodes, err := st.CommitAirportSnapshot(manual.ID, manual.Revision, []*subscription.Node{manualNodeFixture(manual.Name)})
+	if err != nil {
+		t.Fatal(err)
 	}
-
+	remoteNode := manualNodeFixture(remote.Name)
+	remoteNode.Server = "url1.example.com"
+	remoteNodes, err := st.CommitAirportSnapshot(remote.ID, remote.Revision, []*subscription.Node{remoteNode})
+	if err != nil {
+		t.Fatal(err)
+	}
 	removed, err := agg.PurgeAirportNodes()
-	if err != nil {
-		t.Fatalf("PurgeAirportNodes: %v", err)
+	if err != nil || removed != 1 {
+		t.Fatalf("purge removed=%d err=%v", removed, err)
 	}
-	if removed != 1 {
-		t.Errorf("removed = %d, want 1 (仅拉取型机场节点)", removed)
+	for _, pool := range [][]*subscription.Node{agg.Nodes(), mustLoadSharedPool(t, st)} {
+		if len(pool) != 2 {
+			t.Fatalf("clear deleted stable identities: %+v", pool)
+		}
+		for _, node := range pool {
+			switch node.ID {
+			case manualNodes[0].ID:
+				if node.Stale || !hasOrigin(node, manual.ID) {
+					t.Fatalf("manual origin withdrawn: %+v", node)
+				}
+			case remoteNodes[0].ID:
+				if !node.Stale || len(node.OriginIDs) != 0 {
+					t.Fatalf("URL origin retained: %+v", node)
+				}
+			default:
+				t.Fatalf("unexpected identity: %+v", node)
+			}
+		}
 	}
+}
 
-	remaining := agg.Nodes()
-	if len(remaining) != 2 {
-		t.Fatalf("pool = %d nodes, want 2 (手动 + 自建)", len(remaining))
-	}
-	sources := map[string]bool{}
-	for _, n := range remaining {
-		sources[n.Source] = true
-	}
-	if !sources["手动机场"] || !sources[subscription.SourceSelfHosted] {
-		t.Errorf("remaining sources = %v, want 手动机场 + self-hosted", sources)
-	}
-
-	// DB 快照同步豁免
-	persisted, err := st.LoadNodePool()
+func mustLoadSharedPool(t *testing.T, st *store.Store) []*subscription.Node {
+	t.Helper()
+	nodes, err := st.LoadSharedNodePool()
 	if err != nil {
-		t.Fatalf("LoadNodePool: %v", err)
+		t.Fatal(err)
 	}
-	if len(persisted) != 2 {
-		t.Errorf("persisted pool = %d nodes, want 2 (DB 双清同步豁免)", len(persisted))
-	}
+	return nodes
 }

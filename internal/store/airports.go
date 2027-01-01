@@ -23,6 +23,7 @@ const (
 // Airport 机场订阅
 type Airport struct {
 	ID        int64     `json:"id"`
+	Revision  int64     `json:"revision"`
 	Name      string    `json:"name"`
 	URL       string    `json:"url"`
 	Abbr      string    `json:"abbr"` // 机场简称,空表示自动生成(见 ADR 0012)
@@ -44,71 +45,6 @@ type Airport struct {
 	// 机场用来把被 DNS 污染的节点域名改指到可解析别名。拉取型每次成功拉取覆盖更新,
 	// 手动型粘贴导入时覆盖更新;空 = 无映射。渲染订阅时合并进输出 hosts 段。
 	Hosts map[string]string `json:"hosts,omitempty"`
-}
-
-// SelfHostedNode 自建节点
-type SelfHostedNode struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	Protocol        string `json:"protocol"`
-	Server          string `json:"server"`
-	Port            int    `json:"port"`
-	UUID            string `json:"uuid"`
-	Password        string `json:"password"`
-	Cipher          string `json:"cipher"`
-	AlterID         int    `json:"alter_id"`
-	Network         string `json:"network"`
-	TLS             bool   `json:"tls"`
-	RegionCode      string `json:"region_code"`
-	GrpcServiceName string `json:"grpc_service_name"`
-	// GrpcAuthority gRPC authority(spec #72):vless/vmess over grpc 自建节点可填;
-	// 空 = 无 authority(多数部署不需要)。
-	GrpcAuthority string `json:"grpc_authority"`
-	// VLESS Reality / TLS 参数(spec #70 一键转自建):机场 reality 节点转自建时
-	// 全量带过来,丢失会让节点退化成明文 VLESS、与真实服务器握手必然失败。
-	SNI               string `json:"sni"`
-	Flow              string `json:"flow"`               // xtls-rprx-vision
-	RealityPublicKey  string `json:"reality_public_key"` // 分享链接 pbk
-	RealityShortID    string `json:"reality_short_id"`   // 分享链接 sid
-	ClientFingerprint string `json:"client_fingerprint"` // 分享链接 fp,如 chrome
-	Enabled           bool   `json:"enabled"`
-	// UserID 属主(ticket 06/07);0 = 未归属(历史数据桶,迁移后由超管认领)。
-	UserID int64 `json:"user_id,omitempty"`
-}
-
-// ToNode 把自建节点转换为聚合/订阅使用的 subscription.Node。
-//
-// Region 固定 "SELF"、Source 标记 SourceSelfHosted(全过滤链豁免的常驻安全网)。
-// Available 默认 true、Latency 0 仅作占位:走健康检查时会被真实检测结果覆盖
-// (见 aggregator.checkHealth 的降级逻辑),serve-time 兜底合并时则保留占位直到下轮检查。
-// 聚合注入与 serve-time 合并共用此方法,避免两处重复构造(DRY)。
-func (n *SelfHostedNode) ToNode() *subscription.Node {
-	region := n.RegionCode
-	if region == "" {
-		region = "SELF" // 历史行未解析时的兼容兜底
-	}
-	return &subscription.Node{
-		Name:              n.Name,
-		Type:              n.Protocol,
-		Server:            n.Server,
-		Port:              n.Port,
-		UUID:              n.UUID,
-		Password:          n.Password,
-		AlterID:           n.AlterID,
-		Cipher:            n.Cipher,
-		Network:           n.Network,
-		TLS:               n.TLS,
-		SNI:               n.SNI,
-		Flow:              n.Flow,
-		RealityPublicKey:  n.RealityPublicKey,
-		RealityShortID:    n.RealityShortID,
-		ClientFingerprint: n.ClientFingerprint,
-		GrpcServiceName:   n.GrpcServiceName,
-		GrpcAuthority:     n.GrpcAuthority,
-		Region:            region,
-		Source:            subscription.SourceSelfHosted,
-		Available:         true,
-	}
 }
 
 // ErrAirportNameConflict 机场来源名已被占用或无法唯一定位来源分片。
@@ -151,9 +87,6 @@ func (s *Store) CreateManualAirportForUser(userID int64, name string) (*Airport,
 }
 
 func (s *Store) createAirportForUser(userID int64, name, url, sourceType string) (*Airport, error) {
-	if name == subscription.SourceSelfHosted {
-		return nil, ErrAirportNameConflict
-	}
 	// 旧表允许重名,用一条写语句完成查重和创建,避免并发请求都通过预检。
 	result, err := s.db.Exec(
 		`INSERT INTO airports (name, url, user_id, source_type)
@@ -179,20 +112,21 @@ func (s *Store) createAirportForUser(userID int64, name, url, sourceType string)
 		CreatedAt:  time.Now(),
 		UserID:     userID,
 		SourceType: sourceType,
+		Revision:   1,
 	}, nil
 }
 
 // airportColumns 机场查询共用的列清单(ticket 07 起带 user_id;
 // spec-manual-airport-import 起带 source_type 与用量信息列;issue #116 起带 hosts)。
 const airportColumns = `id, name, url, abbr, enabled, created_at, user_id,
-	source_type, usage_upload, usage_download, usage_total, usage_expire, web_page_url, hosts`
+	source_type, usage_upload, usage_download, usage_total, usage_expire, web_page_url, hosts, revision`
 
 // scanAirport 扫描一行机场(airportColumns 列序的唯一事实源)。
 func scanAirport(row interface{ Scan(...any) error }, a *Airport) error {
 	var enabled int
 	var hosts string
 	if err := row.Scan(&a.ID, &a.Name, &a.URL, &a.Abbr, &enabled, &a.CreatedAt, &a.UserID,
-		&a.SourceType, &a.UsageUpload, &a.UsageDownload, &a.UsageTotal, &a.UsageExpire, &a.WebPageURL, &hosts); err != nil {
+		&a.SourceType, &a.UsageUpload, &a.UsageDownload, &a.UsageTotal, &a.UsageExpire, &a.WebPageURL, &hosts, &a.Revision); err != nil {
 		return err
 	}
 	a.Enabled = enabled == 1
@@ -449,59 +383,28 @@ func (s *Store) ManualAirportNames(userID int64) (map[string]bool, error) {
 
 // SetAirportEnabled 启用/禁用机场
 func (s *Store) SetAirportEnabled(id int64, enabled bool) error {
-	_, err := s.db.Exec(
-		`UPDATE airports SET enabled = ? WHERE id = ?`,
-		boolToInt(enabled), id)
-	return err
+	return s.changeAirportSupply(0, id, &enabled, false)
 }
 
 // SetAirportEnabledForUser 按属主启用/禁用机场(ticket 07);行属他人时 ErrNotFound。
 // userID=0 = 全局视角(测试逃生舱/超管未切换时使用),属主校验跳过。
 func (s *Store) SetAirportEnabledForUser(userID, id int64, enabled bool) error {
-	if userID == 0 {
-		return s.SetAirportEnabled(id, enabled)
-	}
-	res, err := s.db.Exec(
-		`UPDATE airports SET enabled = ? WHERE id = ? AND user_id = ?`,
-		boolToInt(enabled), id, userID)
-	if err != nil {
-		return err
-	}
-	return checkAffected(res)
+	return s.changeAirportSupply(userID, id, &enabled, false)
 }
 
 // DeleteAirport 删除机场
 func (s *Store) DeleteAirport(id int64) error {
-	result, err := s.db.Exec(`DELETE FROM airports WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("delete airport: %w", err)
-	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.changeAirportSupply(0, id, nil, true)
 }
 
 // DeleteAirportForUser 按属主删除机场(ticket 07);行属他人时 ErrNotFound。
 // userID=0 = 全局视角(测试逃生舱/超管未切换时使用),属主校验跳过。
 func (s *Store) DeleteAirportForUser(userID, id int64) error {
-	if userID == 0 {
-		return s.DeleteAirport(id)
-	}
-	result, err := s.db.Exec(`DELETE FROM airports WHERE id = ? AND user_id = ?`, id, userID)
-	if err != nil {
-		return fmt.Errorf("delete airport: %w", err)
-	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.changeAirportSupply(userID, id, nil, true)
 }
 
-// UpdateAirportForUser 按属主更新机场,改名时同事务迁移节点和订阅地址的机场筛选。
-// userID=0 只跳过访问校验,迁移始终按机场的实际属主(含未归属桶 0)隔离。
+// UpdateAirportForUser 按属主更新机场;机场 ID 与节点身份不随私有名称变化。
+// userID=0 只跳过访问校验,名称冲突仍按机场的实际属主隔离。
 func (s *Store) UpdateAirportForUser(userID, id int64, name, url, abbr string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -525,112 +428,19 @@ func (s *Store) UpdateAirportForUser(userID, id int64, name, url, abbr string) e
 		}
 	}
 	res, err := tx.Exec(
-		`UPDATE airports SET name = ?, url = ?, abbr = ? WHERE id = ? AND user_id = ?`,
-		name, url, abbr, id, owner)
+		`UPDATE airports SET name = ?, revision = revision + CASE WHEN url != ? THEN 1 ELSE 0 END, url = ?, abbr = ? WHERE id = ? AND user_id = ?`,
+		name, url, url, abbr, id, owner)
 	if err != nil {
 		return fmt.Errorf("update airport: %w", err)
 	}
 	if err := checkAffected(res); err != nil {
 		return err
 	}
-	return tx.Commit()
-}
-
-// CreateSelfHostedNode 添加自建节点
-// CreateSelfHostedNode 添加自建节点。
-// 未指定属主(旧调用/直接库调用)时归一到首个 super_admin(ticket 07 Invariant B):
-// 没有超管(初始化前)才落未归属桶 0,避免后台属主校验把孤儿行过滤掉。
-func (s *Store) CreateSelfHostedNode(node *SelfHostedNode) error {
-	return s.CreateSelfHostedNodeForUser(s.defaultOwnerUserID(node.UserID), node)
-}
-
-// CreateSelfHostedNodeForUser 创建归属指定用户的自建节点(ticket 07)。
-// userID=0 保留旧行为(未归属)。撞身份唯一约束(023)返回 ErrDuplicateIdentity。
-func (s *Store) CreateSelfHostedNodeForUser(userID int64, node *SelfHostedNode) error {
-	_, err := s.db.Exec(
-		`INSERT INTO self_hosted_nodes
-		(name, protocol, server, port, uuid, password, cipher, alter_id, network, tls, region_code, grpc_service_name, grpc_authority, sni, flow, reality_public_key, reality_short_id, client_fingerprint, enabled, user_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		node.Name, node.Protocol, node.Server, node.Port,
-		node.UUID, node.Password, node.Cipher, node.AlterID,
-		node.Network, boolToInt(node.TLS), node.RegionCode, node.GrpcServiceName, node.GrpcAuthority,
-		node.SNI, node.Flow, node.RealityPublicKey, node.RealityShortID, node.ClientFingerprint,
-		boolToInt(node.Enabled), userID)
-	return mapIdentityViolation(err)
-}
-
-// selfHostedColumns 自建节点查询共用列清单(ticket 07 起带 user_id;
-// spec #72 起带 grpc_authority;spec #70 起带 sni/reality 五列)。
-const selfHostedColumns = `id, name, protocol, server, port, uuid, password, cipher,
-		alter_id, network, tls, region_code, grpc_service_name, grpc_authority,
-		sni, flow, reality_public_key, reality_short_id, client_fingerprint, enabled, user_id`
-
-// ListSelfHostedNodes 列出所有自建节点(跨用户,全量视角;
-// 按用户过滤走 ListSelfHostedNodesByUser)。
-//
-// 剩余调用者仅限:(a) 聚合器全量刷新分支(airportOwnerID=0 时);
-// (b) 测试代码 / 级联删除内部路径。生产 handler 已改用 ByUser 版本。
-func (s *Store) ListSelfHostedNodes() ([]*SelfHostedNode, error) {
-	rows, err := s.db.Query(
-		`SELECT ` + selfHostedColumns + ` FROM self_hosted_nodes WHERE enabled = 1`)
-	if err != nil {
-		return nil, fmt.Errorf("query self hosted nodes: %w", err)
-	}
-	defer rows.Close()
-
-	return scanSelfHostedNodes(rows)
-}
-
-// ListSelfHostedNodesByUser 列出指定用户名下的启用自建节点(ticket 06 新增接口;
-// 与 ListSelfHostedNodes 同样只返回 enabled=1 的行)。
-func (s *Store) ListSelfHostedNodesByUser(userID int64) ([]*SelfHostedNode, error) {
-	rows, err := s.db.Query(
-		`SELECT `+selfHostedColumns+` FROM self_hosted_nodes WHERE enabled = 1 AND user_id = ?`,
-		userID)
-	if err != nil {
-		return nil, fmt.Errorf("query self hosted nodes by user: %w", err)
-	}
-	defer rows.Close()
-
-	return scanSelfHostedNodes(rows)
-}
-
-// scanSelfHostedNodes 是 ListSelfHostedNodes/ListSelfHostedNodesByUser 共用的行扫描器。
-func scanSelfHostedNodes(rows *sql.Rows) ([]*SelfHostedNode, error) {
-	var nodes []*SelfHostedNode
-	for rows.Next() {
-		var n SelfHostedNode
-		var tls, enabled int
-		if err := rows.Scan(&n.ID, &n.Name, &n.Protocol, &n.Server, &n.Port,
-			&n.UUID, &n.Password, &n.Cipher, &n.AlterID, &n.Network, &tls, &n.RegionCode,
-			&n.GrpcServiceName, &n.GrpcAuthority,
-			&n.SNI, &n.Flow, &n.RealityPublicKey, &n.RealityShortID, &n.ClientFingerprint,
-			&enabled, &n.UserID); err != nil {
-			return nil, fmt.Errorf("scan node: %w", err)
-		}
-		n.TLS = tls == 1
-		n.Enabled = enabled == 1
-		nodes = append(nodes, &n)
-	}
-	return nodes, rows.Err()
-}
-
-// DeleteSelfHostedNode 删除自建节点
-func (s *Store) DeleteSelfHostedNode(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM self_hosted_nodes WHERE id = ?`, id)
-	return err
-}
-
-// DeleteSelfHostedNodeForUser 按属主删除自建节点(ticket 07);行属他人时 ErrNotFound。
-func (s *Store) DeleteSelfHostedNodeForUser(userID, id int64) error {
-	if userID == 0 {
-		return s.DeleteSelfHostedNode(id)
-	}
-	res, err := s.db.Exec(`DELETE FROM self_hosted_nodes WHERE id = ? AND user_id = ?`, id, userID)
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return checkAffected(res)
+	s.sharedCatalogVersion.Add(1)
+	return nil
 }
 
 // GetSystemSettings 获取系统设置（JSON 格式）。读 system_settings(ticket 06

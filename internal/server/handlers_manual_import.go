@@ -65,10 +65,10 @@ func (u *airportUsageRequest) toUsageInfo() *subscription.UsageInfo {
 //
 // 两种来源都可用(2026-07-29 用户实测拍板):手动机场粘贴是唯一的节点来源;
 // 拉取型机场粘贴是一次性导入——下次 URL 刷新成功自然以 URL 内容覆盖回来
-// (同一单机场 upsert 语义),用于 URL 暂时不可达但手上有导出内容的场景。
+// (同一机场 ID 的原子来源快照),用于 URL 暂时不可达但手上有导出内容的场景。
 //
 // 凭证红线:粘贴内容含节点凭证——不落库、不进日志、不进 jobs params;
-// 解析出的节点经单机场 upsert 入池(语义同单机场刷新,不跑健康检查)。
+// 解析后的完整连接进入共享目录,再由统一队列执行健康检查。
 // 响应 {imported, failures[]}:部分行解析失败不阻断,失败行逐行报告(行号+原因)。
 func (s *Server) handleImportAirport(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.mustUserScope(w, r)
@@ -110,7 +110,7 @@ func (s *Server) handleImportAirport(w http.ResponseWriter, r *http.Request) {
 	// 凭证红线:req.Content 从解析起只在内存流转,进程结束即消失。
 	decoded := subscription.DecodeSubscription([]byte(req.Content))
 	parsed := subscription.ParseWithStats(decoded, airport.Name)
-	// 行内重复链接后条覆盖前条(同 NodeKey upsert 语义)
+	// 行内相同有效连接去重;同地址不同凭证保留为不同节点。
 	nodes := subscription.DedupeByNodeKey(parsed.Nodes)
 
 	failures := parsed.Failures

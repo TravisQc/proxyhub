@@ -51,7 +51,7 @@ import {
 } from '@/api/slots'
 import SlotNameEditor from './SlotNameEditor.vue'
 import { apiErrorMessage, slotNameTakenMessage } from '../utils'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const props = defineProps<{ emptySlots: NameSlot[] }>()
 

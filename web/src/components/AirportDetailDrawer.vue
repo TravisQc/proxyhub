@@ -217,7 +217,6 @@ const emit = defineEmits<{
   (e: 'run-test', payload: { airport: Airport; full: boolean }): void
 }>()
 
-// 「更多」下拉命令 → 管理动作上抛(与列表行内同源,抽屉不持有变更逻辑)
 const onAction = (cmd: string) => {
   if (!props.airport) return
   if (cmd === 'toggle') emit('toggle', props.airport)
@@ -231,8 +230,7 @@ const drawerTitle = computed(() =>
   props.airport ? `机场详情 - ${props.airport.name}` : '机场详情'
 )
 
-// 池内节点:服务端分页 + keyword 搜索(与节点管理页同源,/api/nodes?source=)。
-// 搜索词变化重置到第 1 页;请求失败/空结果降级为空态,不阻塞抽屉。
+// 池内节点:按本人机场 ID 查询共享来源关系,服务端分页并支持 keyword 搜索。
 const NODE_PAGE_SIZE = 10
 const nodes = ref<Node[]>([])
 const nodesLoading = ref(false)
@@ -241,11 +239,15 @@ const nodePage = ref(1)
 const nodeTotal = ref(0)
 
 const loadNodes = async () => {
-  const source = props.airport?.name
-  if (!visible.value || !source) return
+  const id = props.airport?.id
+  if (!visible.value || !id) return
   nodesLoading.value = true
   try {
-    const params: NodeListParams = { page: nodePage.value, page_size: NODE_PAGE_SIZE, source }
+    const params: NodeListParams = {
+      page: nodePage.value,
+      page_size: NODE_PAGE_SIZE,
+      airport_id: id
+    }
     const kw = nodeKeyword.value.trim()
     if (kw) params.keyword = kw
     const data = await client.get<unknown, NodePage>('/nodes', { params })
@@ -300,9 +302,9 @@ const loadRuns = async () => {
 
 // 打开抽屉/切换机场时拉取池快照与测试记录;关闭时清空重置,避免下次闪现旧数据。
 watch(
-  () => [visible.value, props.airport?.name] as const,
-  ([open, name]) => {
-    if (open && name) {
+  () => [visible.value, props.airport?.id] as const,
+  ([open, id]) => {
+    if (open && id) {
       nodeKeyword.value = ''
       nodePage.value = 1
       loadNodes()
@@ -319,7 +321,6 @@ watch(
   { immediate: true }
 )
 
-// 报告段重跑意图上抛(抽样/全量由按钮区分);抽屉不持有运行逻辑。
 const onRunTest = (full: boolean) => {
   if (!props.airport) return
   emit('run-test', { airport: props.airport, full })
@@ -336,7 +337,6 @@ defineExpose({
   }
 })
 
-// 最近实测时间:表格内用相对时间(与机场列表「最近测试」列同一呈现手法)。
 const lastCheckText = (iso: string): string => relativeTimeZh(parseTimeMs(iso))
 
 const copyUrl = async () => {
@@ -349,10 +349,10 @@ const copyUrl = async () => {
   }
 }
 
-// 节点体检:机场节点按 node_key(与节点管理页 testTarget 一致)。
 const examDialog = ref<InstanceType<typeof NodeExamDialog> | null>(null)
 const openExam = (node: Node) => {
-  examDialog.value?.open({ node_key: node.node_key }, node.display_name || node.name, node.server)
+  const key = node.node_id || node.node_key
+  examDialog.value?.open({ node_key: key }, node.display_name || node.name, node.server)
 }
 </script>
 

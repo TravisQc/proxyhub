@@ -14,14 +14,18 @@ import (
 
 // Result 健康检查结果
 type Result struct {
-	Node        *subscription.Node
-	Available   bool
-	Latency     int // 第一阶段 TCP 延迟(毫秒)
-	Error       error
-	RealChecked bool // 已进入真实请求阶段(包括代理适配器构造失败)
-	RealLatency int  // 第二阶段 HTTP 延迟(毫秒),未收到响应时为 0
-	FailReason  string
-	CheckedAt   time.Time // 单节点完成时间,不能用整批返回时刻代替
+	Retryable      bool
+	StartedAt      time.Time
+	OptionsVersion string
+	ProbeKind      string
+	Node           *subscription.Node
+	Available      bool
+	Latency        int // 第一阶段 TCP 延迟(毫秒)
+	Error          error
+	RealChecked    bool // 已进入真实请求阶段(包括代理适配器构造失败)
+	RealLatency    int  // 第二阶段 HTTP 延迟(毫秒),未收到响应时为 0
+	FailReason     string
+	CheckedAt      time.Time // 单节点完成时间,不能用整批返回时刻代替
 }
 
 // Checker 健康检查器。两个阶段共享同一个检测器及其直连出口拨号缓存。
@@ -69,12 +73,24 @@ func (c *Checker) CheckAll(ctx context.Context, nodes []*subscription.Node) []*R
 }
 
 // Check 检查单个节点（延迟测试 + 真实请求测试）
-func (c *Checker) Check(ctx context.Context, node *subscription.Node) *Result {
+func (c *Checker) checkRaw(ctx context.Context, node *subscription.Node) *Result {
 	result := &Result{Node: node}
-	defer func() { result.CheckedAt = time.Now() }()
+	defer func() {
+		if !result.Retryable {
+			result.CheckedAt = time.Now()
+		}
+	}()
 
 	if !detection.IsUDPProtocol(node.Type) {
 		quick := c.detector.TestNode(ctx, node, "quick")
+		if quick.Retryable {
+			result.Retryable = true
+			result.Error = errors.New(quick.Error)
+			if ctx.Err() != nil {
+				result.Error = ctx.Err()
+			}
+			return result
+		}
 		result.Latency = quick.Latency
 		if !quick.Available {
 			// TCP 原始错误可能含 DoH URL 等配置,仅保留阶段、直连标记和分类。
@@ -88,6 +104,14 @@ func (c *Checker) Check(ctx context.Context, node *subscription.Node) *Result {
 
 	result.RealChecked = true
 	real := c.detector.TestHealthTarget(ctx, node, c.testURL)
+	if real.Retryable {
+		result.Retryable = true
+		result.Error = errors.New(real.Error)
+		if ctx.Err() != nil {
+			result.Error = ctx.Err()
+		}
+		return result
+	}
 	result.RealLatency = real.Latency
 	if detection.IsUDPProtocol(node.Type) {
 		result.Latency = real.Latency

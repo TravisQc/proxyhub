@@ -22,7 +22,6 @@ func SplitKeywords(raw string) []string {
 }
 
 // FilterByKeywords 剔除名称命中任一关键词的机场节点（子串匹配、不区分大小写）。
-// 自建节点（Source == subscription.SourceSelfHosted）始终豁免，作为 FailBack 安全网保留。
 // keywords 为空（或全为空白）时原样返回。返回新切片，不修改入参（见 ADR 0005）。
 func FilterByKeywords(nodes []*subscription.Node, keywords []string) []*subscription.Node {
 	// keepOnMatch=false：命中即剔除（黑名单语义）
@@ -32,8 +31,6 @@ func FilterByKeywords(nodes []*subscription.Node, keywords []string) []*subscrip
 // filterByKeywordMatch 是白/黑名单共用的过滤核心。keepOnMatch 决定命中后保留还是剔除：
 //   - true  → 白名单：只保留命中的
 //   - false → 黑名单：剔除命中的
-//
-// 自建节点始终豁免；关键词全为空白时不启用（原样返回）；返回新切片，不修改入参。
 func filterByKeywordMatch(nodes []*subscription.Node, keywords []string, keepOnMatch bool) []*subscription.Node {
 	normalized := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
@@ -47,10 +44,6 @@ func filterByKeywordMatch(nodes []*subscription.Node, keywords []string, keepOnM
 
 	result := make([]*subscription.Node, 0, len(nodes))
 	for _, node := range nodes {
-		if node.Source == subscription.SourceSelfHosted {
-			result = append(result, node)
-			continue
-		}
 		if matchesAny(strings.ToLower(node.Name), normalized) == keepOnMatch {
 			result = append(result, node)
 		}

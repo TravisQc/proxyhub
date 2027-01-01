@@ -1,6 +1,6 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import type { NodeFilterCriteria } from '../predicates'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 // useSelectAllFiltered 管理节点表的"选中全部筛选结果"作用域(issue #52,Gmail 式提示条)。
 //

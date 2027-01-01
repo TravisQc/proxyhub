@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/store"
 )
 
@@ -33,7 +34,7 @@ type RefreshJobParams struct {
 	// AirportName 单机场刷新的机场名(展示用,发起时尽力填充;空不影响执行)
 	AirportName string `json:"airport_name,omitempty"`
 	// UserID 发起者属主(ticket 07):任务按用户分片,刷新只聚合该用户名下机场;
-	// 0 = 全局全量(定时/启动刷新,聚合全部机场,结果按各机场属主自动分片)。
+	// 0 = 全局全量(定时/启动刷新,聚合全部机场,结果提交到共享目录)。
 	UserID int64 `json:"user_id,omitempty"`
 }
 
@@ -76,11 +77,10 @@ func (k *refreshKind) runFull(ctx context.Context, p *RefreshJobParams, progress
 		// 刷新记录写不进去不阻断聚合,仅丢失本次日志
 		k.agg.logger.Warn("create refresh run failed, continuing without refresh log", "error", err)
 	}
-	k.agg.executeForUser(ctx, rl, progress, p.UserID)
-	return ctx.Err()
+	return k.agg.executeForUser(ctx, rl, progress, p.UserID)
 }
 
-// runSingle 单机场刷新:只拉取→解析→地区识别→MergePool upsert 入池,不跑健康检查。
+// runSingle 提交单来源快照,随后调度独立的自动健康父任务。
 // 用于刚加机场/换订阅 token 后快速可见;可用性交给后续检测或全量刷新。
 func (k *refreshKind) runSingle(ctx context.Context, p *RefreshJobParams) error {
 	airport, err := k.agg.st.GetAirportByID(p.AirportID)
@@ -110,6 +110,7 @@ func (k *refreshKind) runSingle(ctx context.Context, p *RefreshJobParams) error 
 		rl.event(levelError, stageFetch, fmt.Sprintf("「%s」拉取失败:%s", airport.Name, fetchErrorText(err)),
 			map[string]any{"airport": airport.Name, "http_status": diag.HTTPStatus, "duration_ms": diag.DurationMs})
 		rl.finish(store.RefreshStatusFailed, 0, 0, 0, fetchErrorText(err))
+		k.agg.scheduleAirportDetection(ctx, airport.ID)
 		return fmt.Errorf("fetch airport %s: %w", airport.Name, err)
 	}
 	rl.fetchDiag(airport, diag, "")
@@ -129,27 +130,13 @@ func (k *refreshKind) runSingle(ctx context.Context, p *RefreshJobParams) error 
 		return err
 	}
 
-	// 池写串行化已由 poolops 包内 upsertMu 保证(UpsertAirportNodes 是
-	// "读本机场分片-合并-写本机场分片");不同机场的单机场刷新拉取仍并行。
-	// 属主归一(ownerUserID:未归属行归超管分片):分片 upsert 按 (机场名, 属主)
-	// 双重限定,两用户同名机场互不影响(issue #143 跨用户隔离)。
-	owner := k.agg.ownerUserID(airport.UserID)
-	toUpsert := k.agg.standardizePoolNames(owner, sub.Nodes)
-	if err := k.agg.poolOps.UpsertAirportNodes(ctx, airport.Name, owner, toUpsert); err != nil {
-		rl.finish(store.RefreshStatusFailed, len(sub.Nodes), 0, 0, err.Error())
-		return fmt.Errorf("upsert airport nodes: %w", err)
-	}
-	k.agg.refreshStartMu.Lock()
-	err = k.agg.reloadAirportNodes(owner, airport.Name, toUpsert)
-	k.agg.refreshStartMu.Unlock()
-	if err != nil {
-		rl.finish(store.RefreshStatusFailed, len(sub.Nodes), 0, 0, "已保存，但无法同步在线节点池，请重试")
+	if err := k.agg.submitAirportSnapshot(ctx, airport, sub.Nodes); err != nil {
+		rl.finish(store.RefreshStatusFailed, len(sub.Nodes), 0, 0, "来源快照未接受")
 		return err
 	}
+	k.agg.scheduleAirportDetection(ctx, airport.ID)
+	poolSize := len(k.agg.Nodes())
 
-	k.agg.mu.RLock()
-	poolSize := len(k.agg.pools[owner])
-	k.agg.mu.RUnlock()
 	rl.event(levelInfo, stageDone, fmt.Sprintf("单机场刷新完成:「%s」%d 个节点入池", airport.Name, len(sub.Nodes)),
 		map[string]any{"airport": airport.Name, "nodes": len(sub.Nodes)})
 	rl.finish(store.RefreshStatusSuccess, len(sub.Nodes), 0, poolSize, "")
@@ -200,6 +187,11 @@ func (a *Aggregator) StartRefreshJobForUser(userID int64, trigger string) (int64
 	return a.startRefresh(userID, trigger, 0)
 }
 
+// StartRefreshJobRequestFor separates the real requester from the source owner.
+func (a *Aggregator) StartRefreshJobRequestFor(ctx context.Context, userID int64, trigger string) (int64, string, bool, error) {
+	return a.startRefreshRequest(ctx, userID, trigger, 0)
+}
+
 // StartAirportRefreshJob 经 jobs 运行时发起单机场刷新(只拉取入池,不含健康检查)。
 // 与进行中的全量刷新或同机场刷新冲突时返回 ErrRefreshConflict;
 // 不同机场的单机场刷新可并行(拉取并行,池写串行)。
@@ -209,10 +201,15 @@ func (a *Aggregator) StartAirportRefreshJob(trigger string, airportID int64) (in
 
 // StartAirportRefreshJobForUser 以指定属主发起单机场刷新(ticket 07)。
 func (a *Aggregator) StartAirportRefreshJobForUser(userID int64, trigger string, airportID int64) (int64, string, bool, error) {
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return a.StartAirportRefreshJobRequestFor(ctx, userID, trigger, airportID)
+}
+
+func (a *Aggregator) StartAirportRefreshJobRequestFor(ctx context.Context, userID int64, trigger string, airportID int64) (int64, string, bool, error) {
 	if airportID <= 0 {
 		return 0, "", false, fmt.Errorf("invalid airport id %d", airportID)
 	}
-	return a.startRefresh(userID, trigger, airportID)
+	return a.startRefreshRequest(ctx, userID, trigger, airportID)
 }
 
 // startRefresh 发起刷新任务(全量 airportID=0 / 单机场)。
@@ -221,6 +218,11 @@ func (a *Aggregator) StartAirportRefreshJobForUser(userID int64, trigger string,
 // 跨 kind 互斥(issue 0025):同机场机场测试在跑同样 409——与
 // StartAirportTestExclusive 共用同一把 refreshStartMu,双向互斥无竞态窗口。
 func (a *Aggregator) startRefresh(userID int64, trigger string, airportID int64) (int64, string, bool, error) {
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return a.startRefreshRequest(ctx, userID, trigger, airportID)
+}
+
+func (a *Aggregator) startRefreshRequest(ctx context.Context, userID int64, trigger string, airportID int64) (int64, string, bool, error) {
 	key := refreshJobKey(airportID)
 	a.refreshStartMu.Lock()
 	defer a.refreshStartMu.Unlock()
@@ -244,7 +246,9 @@ func (a *Aggregator) startRefresh(userID int64, trigger string, airportID int64)
 		return 0, key, false, fmt.Errorf("marshal refresh params: %w", err)
 	}
 	// OpenIDForceFor:按属主分片(同 key 不同用户互不冲突);进行中附加,已收口重开
-	rowID, started, err := a.refreshJobs.OpenIDForceFor(userID, refreshJobKindName, key, params)
+	request := jobs.RequestFromContext(ctx)
+	request.Scope = jobs.ScopePrivate
+	rowID, started, err := a.refreshJobs.OpenIDForceScoped(request, userID, refreshJobKindName, key, params)
 	if err != nil {
 		return 0, key, false, err
 	}

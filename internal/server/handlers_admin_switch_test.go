@@ -16,7 +16,7 @@ import (
 func TestAdminSwitchUser_EntersTargetUserSpace(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	superID := seedSuperAdmin(t, st)
-	targetID := seedXrayUser(t, st, "alice", 31000, 31010)
+	targetID := seedQuotaUser(t, st, "alice", 5, 10)
 	cookie := adminSession(t, srv, superID)
 
 	w := serveAdminHTTP(t, srv, cookie, http.MethodPost, "/api/admin/switch-user", map[string]any{
@@ -105,7 +105,7 @@ func TestAdminSwitchUser_RejectsInvalidBody(t *testing.T) {
 func TestAdminSwitchUser_SelfIsNoOp(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	superID := seedSuperAdmin(t, st)
-	targetID := seedXrayUser(t, st, "alice", 31000, 31010)
+	targetID := seedQuotaUser(t, st, "alice", 5, 10)
 	cookie := adminSession(t, srv, superID)
 
 	// First switch into alice's space.
@@ -133,7 +133,7 @@ func TestAdminSwitchUser_SelfIsNoOp(t *testing.T) {
 func TestAdminExitSwitch_ClearsActingTarget(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	superID := seedSuperAdmin(t, st)
-	targetID := seedXrayUser(t, st, "alice", 31000, 31010)
+	targetID := seedQuotaUser(t, st, "alice", 5, 10)
 	cookie := adminSession(t, srv, superID)
 
 	// Enter alice's space first.
@@ -235,7 +235,7 @@ func TestAdminCurrentView_WithoutActingReturnsSelf(t *testing.T) {
 func TestAdminSwitchUser_DisabledTargetRejected(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	superID := seedSuperAdmin(t, st)
-	targetID := seedXrayUser(t, st, "alice", 31000, 31010)
+	targetID := seedQuotaUser(t, st, "alice", 5, 10)
 	cookie := adminSession(t, srv, superID)
 
 	// Disable alice via the existing admin endpoint.

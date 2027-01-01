@@ -51,7 +51,7 @@ export interface UpdateEndpointNodePicksRequest {
 }
 
 // 设置订阅地址精选节点集(issue #80,后端 issue #79;对象形态 issue #85):
-// key = NodeKey(server:port,节点 SNI 非空时 server:port:sni),alias 可选
+// key = 稳定 node_id,alias 可选
 // (该订阅下发命名链最终层,留空 = 跟随命名链);空数组落库为空串 = 未配置。
 export function updateEndpointNodePicks(id: number, picks: NodePick[]): Promise<{ ok: boolean }> {
   return client.put<unknown, { ok: boolean }>(`/endpoints/${id}/node-picks`, {

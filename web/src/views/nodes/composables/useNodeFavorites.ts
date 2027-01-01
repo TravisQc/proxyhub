@@ -2,7 +2,6 @@ import { ref } from 'vue'
 import type { Node } from '@/types'
 import { setNodeFavorite } from '@/api/nodes'
 import type { NodeFilterCriteria } from '../predicates'
-import { SELF_HOSTED } from '../utils'
 
 // 节点收藏(issue #83):行内 star 的状态管理 + 乐观更新。
 // 服务端持久(node_overrides.favorite),列表行的 favorite 由 /api/nodes 透出;
@@ -17,24 +16,20 @@ export const applyFavoriteOverrides = <T extends Node>(
   return rows.map((n) => (n.node_key in overrides ? { ...n, favorite: overrides[n.node_key] } : n))
 }
 
-// 快捷 Tab(自建专区 + 已收藏,issue #83):全部 / 自建节点 / 已收藏 三态,
-// 直达既有 source=自建 深链语义(SELF_HOSTED 常量)与收藏筛选。
-export type NodeQuickTab = 'all' | 'self' | 'favorite'
+// 快捷 Tab:全部共享节点 / 本人已收藏。
+export type NodeQuickTab = 'all' | 'favorite'
 
-// quickTabOf 从筛选条件反推当前 Tab(来源下拉已选自建 / 收藏筛选已开时高亮对应 Tab)。
+// quickTabOf 从筛选条件反推当前 Tab(收藏筛选已开时高亮对应 Tab)。
 export const quickTabOf = (c: Pick<NodeFilterCriteria, 'source' | 'favorite'>): NodeQuickTab => {
-  if (c.source === SELF_HOSTED) return 'self'
   if (c.favorite === true) return 'favorite'
   return 'all'
 }
 
-// applyQuickTab 产出 Tab 切换的筛选补丁(纯函数;互斥语义:进自建/收藏 Tab 清另一维)。
+// applyQuickTab 产出 Tab 切换的筛选补丁(纯函数;互斥语义:进收藏 Tab 清来源维度)。
 export const applyQuickTab = (
   tab: NodeQuickTab
 ): Pick<NodeFilterCriteria, 'source' | 'favorite'> => {
   switch (tab) {
-    case 'self':
-      return { source: SELF_HOSTED, favorite: null }
     case 'favorite':
       return { source: '', favorite: true }
     default:

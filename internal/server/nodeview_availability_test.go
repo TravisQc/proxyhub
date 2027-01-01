@@ -10,7 +10,7 @@ import (
 )
 
 // TestToNodeViews_ProtocolParamsPassthrough 节点详情透出完整协议参数(见 ticket 0016):
-// plugin/plugin_opts 是排障刚需(SS 混淆丢失 = 节点不可用);cipher/alter_id/
+// Plugin type is diagnostic; raw plugin options remain private. cipher/alter_id/
 // grpc_service_name/insecure 同为已落库且排障有用的字段。uuid/password 属凭证,绝不透出。
 func TestToNodeViews_ProtocolParamsPassthrough(t *testing.T) {
 	n := &subscription.Node{
@@ -28,7 +28,7 @@ func TestToNodeViews_ProtocolParamsPassthrough(t *testing.T) {
 		t.Fatalf("views len = %d, want 1", len(views))
 	}
 	v := views[0]
-	if v.Plugin != "obfs-local" || v.PluginOpts != "obfs=http;obfs-host=www.example.com" {
+	if v.Plugin != "obfs-local" || v.PluginOpts != "" {
 		t.Errorf("plugin 透出错误: plugin=%q plugin_opts=%q", v.Plugin, v.PluginOpts)
 	}
 	if v.Cipher != "aes-128-gcm" {
@@ -46,7 +46,7 @@ func TestToNodeViews_ProtocolParamsPassthrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal error = %v", err)
 	}
-	for _, leaked := range []string{"secret-pw", "00000000-0000-0000-0000-000000000000", `"password"`, `"uuid"`} {
+	for _, leaked := range []string{"secret-pw", "00000000-0000-0000-0000-000000000000", `"password"`, `"uuid"`, "obfs-host"} {
 		if strings.Contains(string(data), leaked) {
 			t.Errorf("视图泄露敏感字段 %q: %s", leaked, data)
 		}

@@ -102,9 +102,9 @@ type adminCreateUserRequest struct {
 	Role          string `json:"role"`            // optional; defaults to store.RoleUser
 	MaxAirports   int    `json:"max_airports"`    // optional quota; 0 means "no cap configured"
 	MaxEndpoints  int    `json:"max_endpoints"`   // optional quota
-	XrayPortStart int    `json:"xray_port_start"` // optional; 0/0 means "no range yet"
+	XrayPortStart int    `json:"xray_port_start"` // retired input; nonzero is rejected
 	XrayPortEnd   int    `json:"xray_port_end"`
-	StartXray     bool   `json:"start_xray"` // optionally boot the user's Xray right away
+	StartXray     bool   `json:"start_xray"` // retired input; true is rejected
 }
 
 // handleAdminCreateUser serves POST /api/admin/users: create a user with
@@ -114,6 +114,11 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	var req adminCreateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	if req.XrayPortStart != 0 || req.XrayPortEnd != 0 || req.StartXray {
+		http.Error(w, "user Xray runtime has been retired", http.StatusBadRequest)
 		return
 	}
 
@@ -141,26 +146,16 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Always land a quota row so downstream (xraymgr) can rely on it existing.
+	// 每个用户保留机场与订阅数量配额。
 	quota := &store.UserQuota{
-		UserID:        user.ID,
-		MaxAirports:   req.MaxAirports,
-		MaxEndpoints:  req.MaxEndpoints,
-		XrayPortStart: req.XrayPortStart,
-		XrayPortEnd:   req.XrayPortEnd,
+		UserID:       user.ID,
+		MaxAirports:  req.MaxAirports,
+		MaxEndpoints: req.MaxEndpoints,
 	}
 	if err := s.st.UpsertUserQuota(quota); err != nil {
 		s.logger.Error("upsert user quota failed", "user_id", user.ID, "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
-	}
-
-	// Optionally boot the user's Xray instance. Failure does not roll back
-	// the user creation: the admin can restart it later from the xray panel.
-	if req.StartXray && s.xrayManager() != nil {
-		if _, err := s.xrayManager().Start(r.Context(), user.ID); err != nil {
-			s.logger.Warn("auto-start user xray failed", "user_id", user.ID, "error", err)
-		}
 	}
 
 	s.recordAudit("admin_create_user", s.clientIP(r), req.Username,
@@ -207,6 +202,7 @@ type adminUpdateUserRequest struct {
 	MaxEndpoints  *int    `json:"max_endpoints"`
 	XrayPortStart *int    `json:"xray_port_start"`
 	XrayPortEnd   *int    `json:"xray_port_end"`
+	StartXray     *bool   `json:"start_xray"`
 }
 
 // handleAdminUpdateUser serves PUT /api/admin/users/{id}: patch role and/or
@@ -221,6 +217,10 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	var req adminUpdateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	if (req.XrayPortStart != nil && *req.XrayPortStart != 0) || (req.XrayPortEnd != nil && *req.XrayPortEnd != 0) || (req.StartXray != nil && *req.StartXray) {
+		http.Error(w, "user Xray runtime has been retired", http.StatusBadRequest)
 		return
 	}
 	if req.Role == nil && req.MaxAirports == nil && req.MaxEndpoints == nil &&
@@ -264,14 +264,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if req.MaxEndpoints != nil {
 		quota.MaxEndpoints = *req.MaxEndpoints
 	}
-	if req.XrayPortStart != nil {
-		quota.XrayPortStart = *req.XrayPortStart
-	}
-	if req.XrayPortEnd != nil {
-		quota.XrayPortEnd = *req.XrayPortEnd
-	}
-	if req.MaxAirports != nil || req.MaxEndpoints != nil ||
-		req.XrayPortStart != nil || req.XrayPortEnd != nil {
+	if req.MaxAirports != nil || req.MaxEndpoints != nil {
 		if err := s.st.UpsertUserQuota(quota); err != nil {
 			s.writeUserStoreError(w, err)
 			return
@@ -293,8 +286,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminDisableUser serves POST /api/admin/users/{id}/disable.
-// Stops the user's Xray (account no longer relays traffic) then marks the
-// row disabled. Xray stop is best-effort: a missing instance is fine.
+// 撤销账号访问权限。
 func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) {
 	id, err := parseAdminUserID(r)
 	if err != nil {
@@ -309,12 +301,6 @@ func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) 
 		s.logger.Error("get user failed", "user_id", id, "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
-	}
-
-	if mgr := s.xrayManager(); mgr != nil {
-		if err := mgr.HandleUserDisabled(r.Context(), id); err != nil {
-			s.logger.Warn("stop user xray on disable failed", "user_id", id, "error", err)
-		}
 	}
 
 	if err := s.st.DisableUser(id, time.Now()); err != nil {
@@ -386,14 +372,6 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("get user failed", "user_id", id, "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
-	}
-
-	// Tear down the Xray process first: it holds the user's port and its
-	// working directory, both of which must be gone before the row drops.
-	if mgr := s.xrayManager(); mgr != nil {
-		if err := mgr.HandleUserDeleted(r.Context(), id); err != nil {
-			s.logger.Warn("delete user xray failed", "user_id", id, "error", err)
-		}
 	}
 
 	if err := s.st.DeleteUserCascade(id); err != nil {

@@ -34,6 +34,9 @@ func (s *Store) LatestCompleteExamHistory(nodeKey string) (*ExamHistoryEntry, er
 // userID>0 只查该用户名下历史(查不到返回 (nil, nil),与他无此节点/无历史同态,
 // 不暴露存在性);0 = 全量(超管跨用户视角或旧单用户语义)。
 func (s *Store) LatestCompleteExamHistoryForUser(userID int64, nodeKey string) (*ExamHistoryEntry, error) {
+	if isSharedNodeID(nodeKey) {
+		return s.latestSharedExam(nodeKey, true)
+	}
 	var (
 		entry      ExamHistoryEntry
 		reportJSON string
@@ -74,6 +77,19 @@ func (s *Store) LatestCompleteExamScores(nodeKeys []string) (map[string]int, err
 
 // LatestCompleteExamScoresForUser limits score lookup to the tenant's reports.
 func (s *Store) LatestCompleteExamScoresForUser(userID int64, nodeKeys []string) (map[string]int, error) {
+	if hasSharedNodeIDs(nodeKeys) {
+		reports, err := s.mixedExamReports(userID, nodeKeys, true)
+		if err != nil {
+			return nil, err
+		}
+		scores := make(map[string]int)
+		for id, entry := range reports {
+			if entry.Report.Stability != nil {
+				scores[id] = entry.Report.Stability.Score
+			}
+		}
+		return scores, nil
+	}
 	result := make(map[string]int)
 	if len(nodeKeys) == 0 {
 		return result, nil
@@ -132,6 +148,9 @@ func (s *Store) LatestCompleteExamReports(nodeKeys []string) (map[string]ExamHis
 
 // LatestCompleteExamReportsForUser limits report lookup to the tenant's records.
 func (s *Store) LatestCompleteExamReportsForUser(userID int64, nodeKeys []string) (map[string]ExamHistoryEntry, error) {
+	if hasSharedNodeIDs(nodeKeys) {
+		return s.mixedExamReports(userID, nodeKeys, true)
+	}
 	result := make(map[string]ExamHistoryEntry)
 	if len(nodeKeys) == 0 {
 		return result, nil
@@ -189,6 +208,9 @@ func (s *Store) ListCompleteExamHistory(nodeKey string) ([]ExamHistoryEntry, err
 // ListCompleteExamHistoryForUser 同 ListCompleteExamHistory,但按属主过滤(多租户);
 // userID<=0 返回全量(超管跨用户视角或旧单用户语义)。
 func (s *Store) ListCompleteExamHistoryForUser(userID int64, nodeKey string) ([]ExamHistoryEntry, error) {
+	if isSharedNodeID(nodeKey) {
+		return s.sharedExamEntries(nodeKey, true)
+	}
 	query := `
 		SELECT id, node_key, report_json, created_at
 		FROM exam_history

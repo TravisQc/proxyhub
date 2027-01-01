@@ -115,6 +115,14 @@ func (k *batchSpeedtestKind) Run(ctx context.Context, params json.RawMessage, cu
 			return ctx.Err()
 		}
 
+		if result.Cancelled {
+			return context.Canceled
+		}
+		if result.Retryable {
+			k.emitEvent(emit, BatchSpeedtestEvent{Phase: "node_error", NodeKey: nodeKey, NodeName: node.Name, Current: current, Total: total, Error: result.Error})
+			return fmt.Errorf("batch_speedtest: probe deferred: %s", result.Error)
+		}
+
 		rc := result
 		if k.onComplete != nil {
 			k.onComplete(p.UserID, node, result)
@@ -208,6 +216,12 @@ func (m *BatchSpeedtestJobManager) Start(nodeKeys []string, nodes []*subscriptio
 // StartFor 与 Start 同语义,但按属主分片(多租户):每用户各自一个进行中批量测速,
 // 互不附加、互不取消;nodes 是活节点列表(含凭证),存入按属主索引的内存旁路。
 func (m *BatchSpeedtestJobManager) StartFor(userID int64, nodeKeys []string, nodes []*subscription.Node, scope string) (string, error) {
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return m.StartRequestFor(ctx, userID, nodeKeys, nodes, scope)
+}
+
+// StartRequestFor retains the actor independently of the effective owner.
+func (m *BatchSpeedtestJobManager) StartRequestFor(ctx context.Context, userID int64, nodeKeys []string, nodes []*subscription.Node, scope string) (string, error) {
 	for _, n := range nodes {
 		m.kind.nodes.Store(examNodeRef{userID: userID, nodeKey: n.NodeKey()}, n)
 	}
@@ -219,7 +233,9 @@ func (m *BatchSpeedtestJobManager) StartFor(userID int64, nodeKeys []string, nod
 
 	// 任务 key 固定为 "batch_speedtest"(按属主分片单例:同一用户同一时刻只能跑一个批量快速测速)
 	key := "batch_speedtest"
-	sub, err := m.mgr.OpenFor(userID, m.kind.Name(), key, params)
+	request := jobs.RequestFromContext(ctx)
+	request.Scope = jobs.ScopePrivate
+	sub, err := m.mgr.OpenScoped(request, userID, m.kind.Name(), key, params)
 	if err != nil {
 		return "", err
 	}

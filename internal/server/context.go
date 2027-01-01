@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/store"
 )
 
@@ -48,7 +49,7 @@ var errNoUserScope = errors.New("user scope missing from context")
 // ContextWithUserScope returns a context carrying the given scope.
 // Used by requireAuth (and by tests that bypass the middleware).
 func ContextWithUserScope(ctx context.Context, scope UserScope) context.Context {
-	return context.WithValue(ctx, userScopeContextKey{}, scope)
+	return jobs.WithRequest(context.WithValue(ctx, userScopeContextKey{}, scope), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: scope.UserID})
 }
 
 // UserScopeFromContext extracts the UserScope that requireAuth injected into

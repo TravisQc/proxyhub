@@ -223,9 +223,11 @@ func TestHandleNodeStabilityStream_PersistsAndProtectsLatestExam(t *testing.T) {
 // 单节点取消:无进行中任务返回 409。
 func TestHandleNodeStabilityCancel_NoActive(t *testing.T) {
 	node := examNode()
-	srv, _ := newTestServer(t, []*subscription.Node{node})
+	srv, st := newTestServer(t, []*subscription.Node{node})
+	superID := seedSuperAdmin(t, st)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/nodes/stability/cancel?node_key="+node.NodeKey(), nil)
+	req = req.WithContext(ContextWithUserScope(req.Context(), UserScope{UserID: superID, Role: store.RoleSuperAdmin}))
 	w := httptest.NewRecorder()
 	srv.handleNodeStabilityCancel(w, req)
 	if w.Code != http.StatusConflict {

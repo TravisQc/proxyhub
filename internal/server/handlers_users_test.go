@@ -89,7 +89,7 @@ func TestAdminUsers_SuperAdminListsAllUsers(t *testing.T) {
 	superID := seedSuperAdmin(t, st)
 	adminCookie := adminSession(t, srv, superID)
 
-	userID := seedXrayUser(t, st, "alice", 31000, 31010)
+	userID := seedQuotaUser(t, st, "alice", 3, 5)
 
 	w := serveAdminHTTP(t, srv, adminCookie, http.MethodGet, "/api/admin/users", nil)
 	if w.Code != http.StatusOK {
@@ -115,11 +115,11 @@ func TestAdminUsers_SuperAdminListsAllUsers(t *testing.T) {
 		t.Errorf("alice.role = %q, want user", alice.Role)
 	}
 	if alice.Quota == nil {
-		t.Fatal("alice.quota = nil, want port range from seedXrayUser")
+		t.Fatal("alice.quota = nil, want quantity quota from seedQuotaUser")
 	}
-	if alice.Quota.XrayPortStart != 31000 || alice.Quota.XrayPortEnd != 31010 {
-		t.Errorf("alice quota ports = %d-%d, want 31000-31010",
-			alice.Quota.XrayPortStart, alice.Quota.XrayPortEnd)
+	if alice.Quota.MaxAirports != 3 || alice.Quota.MaxEndpoints != 5 {
+		t.Errorf("alice quantity quota = %d/%d, want 3/5",
+			alice.Quota.MaxAirports, alice.Quota.MaxEndpoints)
 	}
 }
 
@@ -175,12 +175,10 @@ func TestAdminCreateUser_HappyPath(t *testing.T) {
 	adminCookie := adminSession(t, srv, superID)
 
 	body := map[string]any{
-		"username":        "newbie",
-		"password":        "abc12345",
-		"max_airports":    3,
-		"max_endpoints":   5,
-		"xray_port_start": 34000,
-		"xray_port_end":   34010,
+		"username":      "newbie",
+		"password":      "abc12345",
+		"max_airports":  3,
+		"max_endpoints": 5,
 	}
 	w := serveAdminHTTP(t, srv, adminCookie, http.MethodPost, "/api/admin/users", body)
 	if w.Code != http.StatusCreated {
@@ -275,7 +273,7 @@ func TestAdminGetUser(t *testing.T) {
 	superID := seedSuperAdmin(t, st)
 	adminCookie := adminSession(t, srv, superID)
 
-	userID := seedXrayUser(t, st, "bob", 32000, 32010)
+	userID := seedQuotaUser(t, st, "bob", 3, 5)
 	w := serveAdminHTTP(t, srv, adminCookie, http.MethodGet,
 		fmt.Sprintf("/api/admin/users/%d", userID), nil)
 	if w.Code != http.StatusOK {
@@ -288,8 +286,8 @@ func TestAdminGetUser(t *testing.T) {
 	if view.Username != "bob" {
 		t.Errorf("username = %q, want bob", view.Username)
 	}
-	if view.Quota == nil || view.Quota.XrayPortStart != 32000 {
-		t.Errorf("quota = %+v, want port_start=32000", view.Quota)
+	if view.Quota == nil || view.Quota.MaxAirports != 3 {
+		t.Errorf("quota = %+v, want max_airports=3", view.Quota)
 	}
 }
 
@@ -346,18 +344,14 @@ func TestAdminUpdateUser_QuotaAndRole(t *testing.T) {
 }
 
 // TestAdminDisableEnableUser exercises the disable/enable pair. Disable
-// must call xraymgr.HandleUserDisabled (verified by the running instance
-// stopping); enable must clear the disabled marker.
+// Disable marks the account disabled and revokes its sessions;
+// enable clears the disabled marker.
 func TestAdminDisableEnableUser(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	superID := seedSuperAdmin(t, st)
 	adminCookie := adminSession(t, srv, superID)
 
-	mgr := newXrayStubManager(t, srv, st)
-	userID := seedXrayUser(t, st, "dave", 33000, 33010)
-	if _, err := mgr.Start(t.Context(), userID); err != nil {
-		t.Fatalf("mgr.Start: %v", err)
-	}
+	userID := seedQuotaUser(t, st, "dave", 3, 5)
 
 	// Disable: process stops, disabled_at set.
 	w := serveAdminHTTP(t, srv, adminCookie, http.MethodPost,
@@ -368,13 +362,6 @@ func TestAdminDisableEnableUser(t *testing.T) {
 	u, _ := st.GetUserByID(userID)
 	if !u.Disabled() {
 		t.Error("user.disabled = false after /disable")
-	}
-	inst, err := st.GetXrayInstanceByUserID(userID)
-	if err != nil {
-		t.Fatalf("GetXrayInstanceByUserID: %v", err)
-	}
-	if inst.Status != "stopped" {
-		t.Errorf("xray status = %q, want stopped after disable", inst.Status)
 	}
 
 	// Enable: disabled marker cleared.
@@ -390,18 +377,14 @@ func TestAdminDisableEnableUser(t *testing.T) {
 }
 
 // TestAdminDeleteUser_Cascade verifies DELETE physically removes the user
-// plus every per-user row (airports/endpoints/quota/xray), while audit_logs
+// plus private resources (airports/endpoints/quota), while audit_logs
 // are preserved.
 func TestAdminDeleteUser_Cascade(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	superID := seedSuperAdmin(t, st)
 	adminCookie := adminSession(t, srv, superID)
 
-	mgr := newXrayStubManager(t, srv, st)
-	userID := seedXrayUser(t, st, "erin", 35000, 35010)
-	if _, err := mgr.Start(t.Context(), userID); err != nil {
-		t.Fatalf("mgr.Start: %v", err)
-	}
+	userID := seedQuotaUser(t, st, "erin", 3, 5)
 
 	// Seed per-user resources so cascade has something to remove.
 	if _, err := st.CreateAirportForUser(userID, "erin-airport", "https://example.com/sub"); err != nil {
@@ -422,9 +405,6 @@ func TestAdminDeleteUser_Cascade(t *testing.T) {
 	}
 	if _, err := st.GetUserQuota(userID); err == nil {
 		t.Error("quota still present after DELETE")
-	}
-	if _, err := st.GetXrayInstanceByUserID(userID); err == nil {
-		t.Error("xray instance still present after DELETE")
 	}
 	// Airports/endpoints belonging to the user are gone. ListAirports includes
 	// all users' rows, so filter by user_id.

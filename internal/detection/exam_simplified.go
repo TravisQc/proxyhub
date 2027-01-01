@@ -9,7 +9,7 @@ import (
 
 // ExamStreamSimplified 单节点精简体检(批量体检专用):复用既有组件,跑精简版体检。
 // 精简版 = 出网信息 + 稳定性采样 + 基准下行,跳过多地域 8 区与解锁(解锁由批量检测覆盖)。
-func (d *Detector) ExamStreamSimplified(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
+func (d *Detector) ExamStreamSimplifiedRaw(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
 	cfg := d.resolveExamConfig()
 
 	probe, err := d.stabilityProbeFactory(node)

@@ -7,10 +7,20 @@
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
     @open="onOpen"
   >
+    <el-alert
+      v-if="form.invalid_airports?.length || form.airports.length"
+      type="warning"
+      :closable="false"
+    >
+      未解析的机场限制：{{
+        [...(form.invalid_airports || []), ...form.airports].join('、')
+      }}。保存时会保留这些限制；请确认新范围后显式移除。
+      <el-button link type="warning" @click="clearInvalidAirports">移除失效限制</el-button>
+    </el-alert>
     <el-form label-width="90px">
       <el-form-item label="机场">
         <el-select
-          v-model="form.airports"
+          v-model="form.airport_ids"
           class="cond-full"
           multiple
           clearable
@@ -20,7 +30,7 @@
           placeholder="不限（留空=全部机场）"
           @change="loadPreview"
         >
-          <el-option v-for="a in airportOptions" :key="a" :label="a" :value="a" />
+          <el-option v-for="a in airportOptions" :key="a.id" :label="a.name" :value="a.id" />
         </el-select>
       </el-form-item>
       <el-form-item label="地区">
@@ -171,7 +181,12 @@ const tagGroups: { label: string; tags: { label: string; value: string }[] }[] =
   }
 ]
 
-const form = ref<SubscriptionConditions>({ airports: [], regions: [], tags: [], keyword: '' })
+const form = ref<SubscriptionConditions>(parseConditions(''))
+const clearInvalidAirports = () => {
+  form.value.invalid_airports = []
+  form.value.airports = []
+  loadPreview()
+}
 
 interface PreviewNode {
   name: string
@@ -199,7 +214,7 @@ const zeroingStage = computed(() => {
   const idx = stages.indexOf(hit)
   return { label: stageLabel(hit.stage), from: idx > 0 ? stages[idx - 1].count : 0 }
 })
-const airportOptions = ref<string[]>([])
+const airportOptions = ref<{ id: number; name: string }[]>([])
 const regionOptions = ref<RegionOption[]>([])
 
 // 对话框打开时初始化表单并加载选项/预览。
@@ -213,8 +228,8 @@ const onOpen = async () => {
 // 拉取机场/地区选项(仅首次)。
 const loadOptions = async () => {
   if (airportOptions.value.length === 0) {
-    const data = await client.get<unknown, { name: string }[]>('/airports')
-    airportOptions.value = (data || []).map((a) => a.name).sort()
+    const data = await client.get<unknown, { id: number; name: string }[]>('/airports')
+    airportOptions.value = (data || []).sort((a, b) => a.name.localeCompare(b.name))
   }
   if (regionOptions.value.length === 0) {
     const data = await client.get<unknown, { regions: RegionOption[] }>('/settings/regions')

@@ -24,14 +24,6 @@
             <span class="num">{{ row.endpoint_count }}/{{ row.quota?.max_endpoints ?? '-' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="Xray 端口段" width="140">
-          <template #default="{ row }">
-            <span v-if="row.quota" class="num">
-              {{ row.quota.xray_port_start }}-{{ row.quota.xray_port_end }}
-            </span>
-            <span v-else class="muted">-</span>
-          </template>
-        </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <el-tag :type="row.disabled ? 'info' : 'success'" size="small">
@@ -95,13 +87,6 @@
         <el-form-item label="订阅配额">
           <el-input-number v-model="createForm.quota.max_endpoints" :min="0" />
         </el-form-item>
-        <el-form-item label="Xray 端口段">
-          <div class="port-range">
-            <el-input-number v-model="createForm.quota.xray_port_start" :min="0" :max="65535" />
-            <span class="muted">-</span>
-            <el-input-number v-model="createForm.quota.xray_port_end" :min="0" :max="65535" />
-          </div>
-        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
@@ -120,13 +105,6 @@
         </el-form-item>
         <el-form-item label="订阅配额">
           <el-input-number v-model="editForm.max_endpoints" :min="0" />
-        </el-form-item>
-        <el-form-item label="Xray 端口段">
-          <div class="port-range">
-            <el-input-number v-model="editForm.xray_port_start" :min="0" :max="65535" />
-            <span class="muted">-</span>
-            <el-input-number v-model="editForm.xray_port_end" :min="0" :max="65535" />
-          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -187,7 +165,7 @@ const {
 const createForm = ref({
   username: '',
   password: '',
-  quota: { max_airports: 5, max_endpoints: 10, xray_port_start: 20000, xray_port_end: 20010 }
+  quota: { max_airports: 5, max_endpoints: 10 }
 })
 
 // editForm mirrors the row being edited; id < 0 means "no selection".
@@ -195,9 +173,7 @@ const editForm = ref({
   id: -1,
   username: '',
   max_airports: 0,
-  max_endpoints: 0,
-  xray_port_start: 0,
-  xray_port_end: 0
+  max_endpoints: 0
 })
 
 function formatTime(iso: string): string {
@@ -219,7 +195,7 @@ function openCreateDialog() {
   createForm.value = {
     username: '',
     password: generatePassword(),
-    quota: { max_airports: 5, max_endpoints: 10, xray_port_start: 20000, xray_port_end: 20010 }
+    quota: { max_airports: 5, max_endpoints: 10 }
   }
   createVisible.value = true
 }
@@ -240,9 +216,7 @@ async function submitCreate() {
       username: createForm.value.username.trim(),
       password: createForm.value.password,
       max_airports: createForm.value.quota.max_airports,
-      max_endpoints: createForm.value.quota.max_endpoints,
-      xray_port_start: createForm.value.quota.xray_port_start,
-      xray_port_end: createForm.value.quota.xray_port_end
+      max_endpoints: createForm.value.quota.max_endpoints
     })
     ElMessage.success('创建成功')
     createVisible.value = false
@@ -261,9 +235,7 @@ function openEditDialog(row: AdminUser) {
     username: row.username,
     // quota is null for users without a quota row (e.g. the seeded super admin).
     max_airports: row.quota?.max_airports ?? 0,
-    max_endpoints: row.quota?.max_endpoints ?? 0,
-    xray_port_start: row.quota?.xray_port_start ?? 0,
-    xray_port_end: row.quota?.xray_port_end ?? 0
+    max_endpoints: row.quota?.max_endpoints ?? 0
   }
   editVisible.value = true
 }
@@ -273,9 +245,7 @@ async function submitEdit() {
   try {
     await updateUser(editForm.value.id, {
       max_airports: editForm.value.max_airports,
-      max_endpoints: editForm.value.max_endpoints,
-      xray_port_start: editForm.value.xray_port_start,
-      xray_port_end: editForm.value.xray_port_end
+      max_endpoints: editForm.value.max_endpoints
     })
     ElMessage.success('保存成功')
     editVisible.value = false
@@ -319,11 +289,6 @@ defineExpose({
   font-size: var(--ph-text-xs);
   color: var(--ph-text-secondary);
   line-height: 1.5;
-}
-.port-range {
-  display: flex;
-  align-items: center;
-  gap: var(--ph-space-2);
 }
 /* element-plus sizes a SINGLE append button with -20px margins so it bleeds
    into the container's 0/20px padding. Two buttons in one append slot then

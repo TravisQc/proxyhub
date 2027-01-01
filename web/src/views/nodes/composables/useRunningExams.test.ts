@@ -57,6 +57,40 @@ describe('useRunningExams', () => {
     wrapper.unmount()
   })
 
+  it('attaches queued shared exam execution by stable node ID', async () => {
+    vi.mocked(jobsApi.listJobs).mockResolvedValue([
+      {
+        ...job(10, 'shared_probe', 'node-opaque/exam/v1', 'queued'),
+        scope: 'shared',
+        params: { node_id: 'node-opaque', kind: 'exam', options_version: 'v1' }
+      },
+      {
+        ...job(11, 'shared_probe', 'other/health/v1', 'running'),
+        scope: 'shared',
+        params: { node_id: 'other', kind: 'health' }
+      }
+    ])
+    const { wrapper, result } = mountComposable()
+    await flush()
+    expect([...result.runningExamKeys.value]).toEqual(['node-opaque'])
+    wrapper.unmount()
+  })
+
+  it('supports legacy JSON params and ignores invalid shared params', async () => {
+    vi.mocked(jobsApi.listJobs).mockResolvedValue([
+      {
+        ...job(12, 'shared_probe', 'node-legacy/exam/v1', 'running'),
+        params: JSON.stringify({ node_id: 'node-legacy', kind: 'exam' })
+      },
+      { ...job(13, 'shared_probe', 'invalid', 'running'), params: 'invalid-json' },
+      { ...job(14, 'shared_probe', 'empty', 'running'), params: null }
+    ])
+    const { wrapper, result } = mountComposable()
+    await flush()
+    expect([...result.runningExamKeys.value]).toEqual(['node-legacy'])
+    wrapper.unmount()
+  })
+
   it('polls on the injected interval', async () => {
     vi.mocked(jobsApi.listJobs).mockResolvedValue([])
 

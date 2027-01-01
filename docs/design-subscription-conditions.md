@@ -16,7 +16,8 @@
 
 ```go
 type Conditions struct {
-    Airports []string // 机场名(node.Source)
+    AirportIDs []int64 // 本人机场 ID,匹配节点有效 OriginIDs
+    InvalidAirports []string // 无法解析的旧条件,保留限制与修复提示
     Regions  []string // 地区码(node.Region,如 HK/US)
     Tags     []string // 自动标签(node_tags 表)
     Keyword  string   // 节点名子串,大小写不敏感
@@ -29,12 +30,12 @@ type Conditions struct {
 
 | 维度 | 匹配对象 | 维度内语义 | 大小写 |
 |---|---|---|---|
-| Airports | `node.Source` | OR(任一机场命中) | 精确 |
+| AirportIDs | 节点有效来源 ID 集合 | OR(任一交集命中,同节点只下发一次) | 整数精确 |
 | Regions | `node.Region` | OR(任一地区命中) | 精确 |
 | Tags | `node_tags` 标签集 | **AND(全含才命中)** | 精确 |
 | Keyword | `node.Name` 子串 | 单值 | 不敏感(折叠) |
 
-**为何维度内 OR/AND 不同**:一个节点只有单一 Source/Region,多选机场/地区只能表达"任一"(OR);
+**为何维度内 OR/AND 不同**:一个节点可以有多个有效来源,地区为单值,多选机场/地区表达"任一"(OR);
 一个节点可带多个标签,多选标签取"全含"(AND)才能表达"US 且 Netflix 且稳定"这类交集意图。
 
 **Regions 用识别地区码**(recognizer 从节点名识别的 HK/JP/US),不是出网国家码;
@@ -57,11 +58,10 @@ type Conditions struct {
 
 - `applyConditions` 在**全局过滤链之后**收窄:条件在已可下发的节点上进一步取范围。
 - 空条件短路返回原池(零回归)。
-- **自建节点不豁免条件**:全局卫生过滤(白/黑名单/屏蔽)里自建是 FailBack 安全网而豁免,
-  但 conditions 是用户对本地址的**显式取范围意图**,应可预测地收窄。默认(空条件)完整保留
-  含自建 FailBack 的现状。
-- 标签数据按需拉取(仅当条件含 tag 维度);拉取失败降级为**丢弃 tag 维度、保留其余维度**
-  (与过滤链"读不出就跳过、宁可多给"的降级风格一致),而非把订阅打空。
+- 下架与全站禁用在所有模式前排除,个人精选、槽位与宕机免疫不能绕过。
+- 旧机场名仅在端点原属主的机场集合中迁移解析。同名机场不跨用户匹配;非空但无法解析的条件保留失效哨兵与原因,不得清空为全池。
+- 保存 `airport_ids` 时校验本人属主,伪造他人机场 ID 被拒绝。个人地区覆盖在条件求值前叠加,不会改共享地区事实或自动标签。
+- 标签读取失败、条件 JSON 损坏时关闭该受限集合,不丢弃条件扩大下发。
 
 ## 相关端点
 

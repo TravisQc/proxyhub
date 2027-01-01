@@ -48,10 +48,10 @@
         <el-dropdown-menu>
           <el-dropdown-item command="refresh-names">刷新名称</el-dropdown-item>
           <el-dropdown-item command="block-source">按机场屏蔽</el-dropdown-item>
-          <el-dropdown-item command="purge-airport" divided>
+          <el-dropdown-item v-if="superAdmin" command="purge-airport" divided>
             <span class="danger-item">清空机场节点</span>
           </el-dropdown-item>
-          <el-dropdown-item command="cleanup">
+          <el-dropdown-item v-if="superAdmin" command="cleanup">
             <span class="danger-item">清理失败节点</span>
           </el-dropdown-item>
         </el-dropdown-menu>
@@ -62,7 +62,7 @@
     <span v-if="runningAction" class="muted num action-progress">
       {{ runningAction.label }} {{ runningAction.state.completed }}/{{ runningAction.state.total }}
       <el-button link type="warning" size="small" @click="emit('cancel', runningAction.id)">
-        取消
+        停止查看
       </el-button>
     </span>
   </div>
@@ -94,6 +94,7 @@ export interface BatchAction {
 }
 
 const props = defineProps<{
+  superAdmin?: boolean
   count: number
   blockableCount: number
   actions: BatchAction[]

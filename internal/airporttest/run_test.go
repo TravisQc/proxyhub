@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
@@ -104,19 +105,8 @@ func (s *FakeStore) UpdateTestRun(ctx context.Context, run *TestRun) error {
 	return nil
 }
 
-// GetAirportURL 返回预置的机场订阅 URL(任务化后 URL 按 id 解析,不落 params)。
-func (s *FakeStore) GetAirportURL(ctx context.Context, airportID int64) (string, error) {
-	return s.AirportURL, s.AirportURLErr
-}
-
-// GetAirportSourceType 返回预置的来源类型(空串 = 拉取型,与生产兼容语义一致)。
-func (s *FakeStore) GetAirportSourceType(ctx context.Context, airportID int64) (string, error) {
-	return s.AirportSourceType, s.AirportURLErr
-}
-
-// GetAirportUserID 返回预置的属主 user_id(分片 upsert 隔离透传,issue #143)。
-func (s *FakeStore) GetAirportUserID(ctx context.Context, airportID int64) (int64, error) {
-	return s.AirportUserID, s.AirportURLErr
+func (s *FakeStore) GetAirportSnapshot(ctx context.Context, airportID int64) (*store.Airport, error) {
+	return &store.Airport{ID: airportID, Name: "TestAirport", URL: s.AirportURL, SourceType: s.AirportSourceType, UserID: s.AirportUserID, Revision: 1, Enabled: true}, s.AirportURLErr
 }
 
 // RunCount 并发安全地读已建行数(任务化取消测试轮询用)。

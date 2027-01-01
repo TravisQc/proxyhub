@@ -47,7 +47,7 @@ export function useUserActions(reload: () => Promise<void>) {
 
   async function onDelete(row: AdminUser) {
     await ElMessageBox.confirm(
-      `确定删除用户「${row.username}」吗？该用户的机场、节点、订阅地址将一并删除，不可恢复。`,
+      `确定删除用户「${row.username}」吗？该用户的私有机场和订阅地址；撤回其来源后，其他来源仍有效的共享节点和历史会保留将一并删除，不可恢复。`,
       '删除确认',
       { type: 'error', confirmButtonText: '删除', cancelButtonText: '取消' }
     )

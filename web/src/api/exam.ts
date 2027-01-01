@@ -2,16 +2,14 @@
 import client from './client'
 import type { ExamHistoryEntry } from '@/types'
 
-// ExamNodeRef 体检节点定位:机场节点用 node_key,自建节点用 self_node_id。
+// ExamNodeRef 使用稳定 node_id(node_key 为接口迁移期字段名)。
 export interface ExamNodeRef {
   node_key?: string
-  self_node_id?: number
 }
 
 function refParams(ref: ExamNodeRef): Record<string, string> {
   const params: Record<string, string> = {}
   if (ref.node_key) params.node_key = ref.node_key
-  if (ref.self_node_id !== undefined) params.self_node_id = String(ref.self_node_id)
   return params
 }
 

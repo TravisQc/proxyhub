@@ -5,7 +5,6 @@ import { ref } from 'vue'
 import { useNodeBatch } from './useNodeBatch'
 import client from '@/api/client'
 import { ElMessage } from 'element-plus'
-import { SELF_HOSTED } from '../utils'
 import type { Node } from '@/types'
 
 vi.mock('@/api/client', () => ({
@@ -74,12 +73,12 @@ describe('useNodeBatch 行内屏蔽/解除屏蔽（issue #82）', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it('selectableSelection:自建节点被豁免，屏蔽作用域只含机场节点', () => {
+  it('selectableSelection:所有共享节点均可加入本人屏蔽名单', () => {
     const { batch } = setup([
       node({ node_key: 'k-airport' }),
-      node({ node_key: 'k-self', source: SELF_HOSTED })
+      node({ node_key: 'k-self', source: 'shared' })
     ])
 
-    expect(batch.selectableSelection.value.map((n) => n.node_key)).toEqual(['k-airport'])
+    expect(batch.selectableSelection.value.map((n) => n.node_key)).toEqual(['k-airport', 'k-self'])
   })
 })

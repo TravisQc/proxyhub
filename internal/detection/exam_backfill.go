@@ -20,7 +20,7 @@ const backfillStabilityDurationSec = 5
 // 段组合 = 出网画像(egress,地区真值) + 解锁判定(6 目标) + 短稳定性采样;
 // 明确跳过多地域 8 区测速与基准下行(这两段是完整四段的墙钟大头)。
 // 报告带 source=backfill;connectivity/解锁写回 node_health 由 server 层 onComplete 负责。
-func (d *Detector) ExamStreamBackfill(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
+func (d *Detector) ExamStreamBackfillRaw(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
 	cfg := d.resolveExamConfig()
 	// 短采样:复制配置覆盖时长,不动全局
 	cfg.StabilityDurationSec = backfillStabilityDurationSec

@@ -13,7 +13,7 @@ import {
   tagsOf,
   regionDisplay
 } from './nodecells'
-import type { UnifiedNode } from './selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const node = (over: Partial<Node> = {}): Node =>
   ({
@@ -58,10 +58,10 @@ describe('stateTags', () => {
     const tags = stateTags(unode({ blocked: true, stale: true }))
     expect(tags.map((t) => t.label)).toEqual(['已屏蔽', '已下架'])
   })
-  it('禁用自建显示禁用', () => {
-    expect(stateTags(unode({ enabled: false, available: false })).map((t) => t.label)).toEqual([
-      '禁用'
-    ])
+  it('全站禁用显示全站状态', () => {
+    expect(
+      stateTags(unode({ global_disabled: true, available: false })).map((t) => t.label)
+    ).toEqual(['全站禁用'])
   })
   it('不可用不出标签（由延迟列状态色点表达）', () => {
     expect(stateTags(unode({ available: false }))).toEqual([])
@@ -82,8 +82,8 @@ describe('healthTone / healthLabel', () => {
     expect(healthLabel(unode({ available: false, latency: 88 }))).toBe('不可用')
   })
   it('禁用为灰点（优先于可用性）', () => {
-    expect(healthTone(unode({ enabled: false, available: false }))).toBe('muted')
-    expect(healthLabel(unode({ enabled: false, available: false }))).toBe('已禁用')
+    expect(healthTone(unode({ global_disabled: true, available: false }))).toBe('muted')
+    expect(healthLabel(unode({ global_disabled: true, available: false }))).toBe('全站禁用')
   })
 })
 

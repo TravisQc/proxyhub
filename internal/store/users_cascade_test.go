@@ -25,11 +25,6 @@ func TestDeleteUserCascade_RemovesPerUserRows(t *testing.T) {
 	if err := st.UpsertUserQuota(&UserQuota{UserID: owner.ID, MaxAirports: 1}); err != nil {
 		t.Fatalf("UpsertUserQuota: %v", err)
 	}
-	if err := st.CreateOrUpdateXrayInstance(&XrayInstance{
-		UserID: owner.ID, Port: 31000, ConfigPath: "/tmp/x.json", Status: XrayStatusStopped,
-	}); err != nil {
-		t.Fatalf("CreateOrUpdateXrayInstance: %v", err)
-	}
 
 	// Audit row pre-delete: must survive the cascade.
 	if err := st.RecordAuditEvent("login_success", "1.2.3.4", "owner", "", ""); err != nil {
@@ -45,9 +40,6 @@ func TestDeleteUserCascade_RemovesPerUserRows(t *testing.T) {
 	}
 	if _, err := st.GetUserQuota(owner.ID); err == nil {
 		t.Error("quota still present after DeleteUserCascade")
-	}
-	if _, err := st.GetXrayInstanceByUserID(owner.ID); err == nil {
-		t.Error("xray instance still present after DeleteUserCascade")
 	}
 
 	airports, err := st.ListAirports()

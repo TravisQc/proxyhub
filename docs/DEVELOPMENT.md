@@ -87,6 +87,22 @@ make clean         # 清理产物
 
 `make start` 固定使用仓库运行目录,避免数据落到 `dist/` 随清理丢失。Linux CI 还会在临时 runner 实测 `systemd --user` 生命周期。CI 上传的测试包不等于正式发布。fork 首次正式发布前,维护者须在可信环境生成自己的 minisign 密钥对,按 `scripts/install/lib.sh` 的轮换说明替换内嵌公钥并配置对应的 `MINISIGN_PRIVATE_KEY` 仓库密钥。不得复用上游私钥或绕过验签。未配置时 CI 可测试构建,但 tag 发布会在签名步骤失败。
 
+## 共享节点开发边界
+
+节点身份、有效来源、服务器检测事实和私人消费视图的权威模型见 [共享节点池设计](design-shared-node-pool.md),决策见 [ADR 0052](adr/0052-shared-node-pool-and-retirement.md)。定位问题时按下列边界选择入口:
+
+| 改动 | 入口与约束 |
+|---|---|
+| 连接参数/hosts/去重 | `internal/subscription/`;完整有效配置判重,保留未知参数,对外只使用不透明节点 ID |
+| 来源入池/退出 | `internal/store/shared_nodes.go`;按机场 ID + revision 提交快照,事务后失效共享缓存 |
+| 检测编排 | `internal/detection/coordinator.go` 与 `internal/jobs/`;只按节点/类型/配置版本合并在途执行,父任务等待不占实际探针预算 |
+| 私人注解/生成 | `internal/server/` 的视图副本;按 EffectiveUserID 取个人规则,禁止修改共享节点指针 |
+| 升级/专属进程退役 | `internal/store/` 的 037/038 迁移与 `internal/legacyxray/`;保留可靠映射、失败回滚及未确认清理证据 |
+
+不能恢复旧 `SaveNodePool`、按来源名写节点分片、自建 FailBack、每用户 Xray 生命周期或端口配额。旧 `nodes` 与旧检测历史仅服务升级和原作用域历史读取,新运行路径使用显式共享表。数据库 `user_id=0` 也不能充当共享作用域;任务使用 `scope=shared`,实际请求者单独归因。
+
+新增回归至少验证实际变更涉及的边界:同地址不同凭证不合并、相同有效配置跨来源共享、来源退出不丢事实、迟到检测不恢复来源、私人偏好不串用户、失败迁移可重试。完整构建与检查仍走上文 make 入口;升级前一致备份及旧二进制回滚操作见 [部署指南](DEPLOY.md#共享节点池升级与回滚)。
+
 ## 项目结构速览
 
 ```
@@ -105,5 +121,6 @@ var/             本地运行态(gitignored):data/ 数据库、log/ 日志
 
 - **[AGENTS.md](../AGENTS.md)** — 工程宪法(必读)
 - **[CONTEXT.md](../CONTEXT.md)** — 领域术语表(机场/订阅地址/节点/聚合/刷新)
+- **[共享节点池设计](design-shared-node-pool.md)** - 身份、来源、检测与私人消费边界
 - **[架构决策记录](adr/)** — 为什么这么设计
 - **[生产部署指南](DEPLOY.md)** — 运维视角的部署流程

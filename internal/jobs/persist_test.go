@@ -156,6 +156,53 @@ var errBoom = errors.New("boom")
 
 type failKind struct{ name string }
 
+type completionTestResult struct{}
+
+func (completionTestResult) Error() string { return "report ready" }
+func (completionTestResult) JobCompleted() {}
+
+type completionTestKind struct {
+	failKind
+	result error
+	hooked chan error
+}
+
+func (k *completionTestKind) Run(context.Context, json.RawMessage, string, func(json.RawMessage), func(string)) error {
+	return k.result
+}
+
+func (k *completionTestKind) OnComplete(_ string, result error) { k.hooked <- result }
+
+func TestPersist_CompletionHookDoesNotSwallowFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result error
+		want   jobs.Status
+		hooked bool
+	}{
+		{name: "ordinary error", result: errBoom, want: jobs.StatusFailed},
+		{name: "successful result", result: completionTestResult{}, want: jobs.StatusDone, hooked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openStore(t)
+			k := &completionTestKind{failKind: failKind{name: "completion"}, result: tc.result, hooked: make(chan error, 1)}
+			m := jobs.NewManager(st.Jobs())
+			m.Register(k)
+			sub, err := m.Open(k.Name(), "job", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range sub.Live {
+			}
+			sub.Close()
+			waitStatus(t, st.Jobs(), 1, tc.want)
+			if got := len(k.hooked) == 1; got != tc.hooked {
+				t.Fatalf("hook called=%v want=%v", got, tc.hooked)
+			}
+		})
+	}
+}
+
 func (k *failKind) Name() string    { return k.name }
 func (k *failKind) Resumable() bool { return false }
 func (k *failKind) Run(_ context.Context, _ json.RawMessage, _ string, _ func(json.RawMessage), _ func(string)) error {

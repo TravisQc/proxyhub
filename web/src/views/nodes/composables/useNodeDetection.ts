@@ -1,6 +1,7 @@
 import { onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import client from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 
 export interface DetectionScope {
   type: 'all' | 'query' | 'selected'
@@ -19,6 +20,7 @@ interface DetectionStatus {
 // 状态必须全页共享同一实例(页头告警条、批量栏按钮、清理弹窗都消费 running),
 // 由装配层(index.vue)创建一次并分发。completed/total 供批量栏进度展示(x/N)。
 export function useNodeDetection() {
+  const auth = useAuthStore()
   const running = ref(false)
   const completed = ref(0)
   const total = ref(0)
@@ -53,6 +55,14 @@ export function useNodeDetection() {
   }
 
   const trigger = async (scope: DetectionScope, onComplete?: () => void, startMessage?: string) => {
+    if (scope.type !== 'selected' && !auth.isSuperAdmin) {
+      ElMessage.warning('请先选择节点')
+      return
+    }
+    if (scope.type === 'selected' && !scope.node_keys?.length) {
+      ElMessage.warning('请先选择节点')
+      return
+    }
     try {
       await client.post('/detection/trigger', scope)
       running.value = true
@@ -66,16 +76,10 @@ export function useNodeDetection() {
     }
   }
 
-  const cancel = async (onComplete?: () => void) => {
-    try {
-      await client.post('/detection/cancel', {})
-      running.value = false
-      stopPolling()
-      ElMessage.info('已取消检测')
-      onComplete?.()
-    } catch (e) {
-      ElMessage.error(e instanceof Error ? e.message : '取消失败')
-    }
+  const cancel = async () => {
+    running.value = false
+    stopPolling()
+    ElMessage.info('已停止查看进度，共享检测继续运行')
   }
 
   onUnmounted(stopPolling)

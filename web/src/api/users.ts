@@ -12,8 +12,6 @@ import type { Endpoint } from '@/types'
 export interface UserQuota {
   max_airports: number
   max_endpoints: number
-  xray_port_start: number
-  xray_port_end: number
 }
 
 // AdminUser is a single row of GET /api/admin/users (backend adminUserView).
@@ -37,8 +35,6 @@ export interface CreateUserPayload {
   password: string
   max_airports: number
   max_endpoints: number
-  xray_port_start: number
-  xray_port_end: number
 }
 
 // UpdateUserPayload is the body of PUT /api/admin/users/{id}. Every field is
@@ -47,8 +43,6 @@ export interface UpdateUserPayload {
   role?: string
   max_airports?: number
   max_endpoints?: number
-  xray_port_start?: number
-  xray_port_end?: number
 }
 
 // ResetPasswordResponse carries the server-generated new password (field

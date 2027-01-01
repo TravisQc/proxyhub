@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/taliove/proxyhub/internal/poolops"
+	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
@@ -40,15 +41,16 @@ type DiagnosticResult struct {
 
 // TestRun represents a single test execution for an airport.
 type TestRun struct {
-	ID             int64     `json:"id"`
-	AirportID      int64     `json:"airport_id"`
-	CreatedAt      time.Time `json:"created_at"`
-	SampleParams   string    `json:"sample_params"`
-	IsFull         bool      `json:"is_full"`
-	Status         RunStatus `json:"status"`
-	OverallScore   *float64  `json:"overall_score,omitempty"`
-	DimensionsJSON string    `json:"dimensions_json"`
-	ErrorMessage   string    `json:"error_message,omitempty"`
+	AirportSnapshot *store.Airport `json:"-"`
+	ID              int64          `json:"id"`
+	AirportID       int64          `json:"airport_id"`
+	CreatedAt       time.Time      `json:"created_at"`
+	SampleParams    string         `json:"sample_params"`
+	IsFull          bool           `json:"is_full"`
+	Status          RunStatus      `json:"status"`
+	OverallScore    *float64       `json:"overall_score,omitempty"`
+	DimensionsJSON  string         `json:"dimensions_json"`
+	ErrorMessage    string         `json:"error_message,omitempty"`
 	// JobID 关联的 jobs 表任务 id(任务化后由 kind 建行时回填;
 	// 0 = 任务化前旧记录或未关联,对齐 refresh_runs.job_id 口径)。
 	JobID int64 `json:"job_id"`
@@ -77,12 +79,17 @@ type HealthChecker interface {
 
 // HealthCheckResult represents single node health check outcome.
 type HealthCheckResult struct {
-	Node        *subscription.Node
-	Available   bool
-	Latency     int
-	Error       error
-	RealChecked bool
-	FailReason  string
+	StartedAt      time.Time
+	CheckedAt      time.Time
+	OptionsVersion string
+	ProbeKind      string
+	Retryable      bool
+	Node           *subscription.Node
+	Available      bool
+	Latency        int
+	Error          error
+	RealChecked    bool
+	FailReason     string
 }
 
 // PoolWriter 按节点所属用户分片写回,同 NodeKey 不跨用户更新。
@@ -100,17 +107,8 @@ type Store interface {
 	CreateTestRun(ctx context.Context, run *TestRun) (int64, error)
 	GetTestRun(ctx context.Context, airportID, runID int64) (*TestRun, error)
 	UpdateTestRun(ctx context.Context, run *TestRun) error
-	// GetAirportURL 按 airport_id 解析订阅 URL(凭证不落 params_json,
-	// Run 时才从 store 读取);机场已删返回 ErrAirportGone。
-	GetAirportURL(ctx context.Context, airportID int64) (string, error)
-	// GetAirportSourceType 按 airport_id 读来源类型(store.AirportSourceURL /
-	// store.AirportSourceManual);手动机场据此跳过 URL 拉取(诊断段 N/A)。
-	// 机场已删返回 ErrAirportGone;空串按拉取型处理(兼容旧数据)。
-	GetAirportSourceType(ctx context.Context, airportID int64) (string, error)
-	// GetAirportUserID 按 airport_id 读归一属主(分片 upsert 的 user_id 隔离,
-	// issue #143):行已带 user_id 直接用,未归属(0)归一到首个超管
-	// (与 aggregator.ownerUserID 同一归一规则)。机场已删返回 ErrAirportGone。
-	GetAirportUserID(ctx context.Context, airportID int64) (int64, error)
+	// GetAirportSnapshot resolves private source context before the fetch starts.
+	GetAirportSnapshot(ctx context.Context, airportID int64) (*store.Airport, error)
 }
 
 // NewOrchestrator creates a new test orchestrator.

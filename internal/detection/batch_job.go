@@ -123,6 +123,18 @@ func (k *batchDetectionKind) Run(
 
 		// 执行检测
 		results := k.detectNode(ctx, node, targets)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		for _, result := range results {
+			if result.Cancelled {
+				return context.Canceled
+			}
+			if result.Retryable {
+				k.emitEvent(emit, batchDetectionEvent{Phase: "node_error", Total: len(nodes), Completed: i, NodeKey: node.NodeKey(), NodeName: node.Name, Error: result.Error})
+				return fmt.Errorf("batch_detection: probe deferred: %s", result.Error)
+			}
+		}
 
 		// 立即保存结果并重算标签(复用既有钩子)
 		k.saveRetag(node, results)

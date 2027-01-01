@@ -98,7 +98,7 @@ func TestImportAirport_Success(t *testing.T) {
 	s, _ := newTestServer(t, nil)
 	id := createManualAirport(t, s, "手动机场")
 
-	// base64 整段形态:2 条有效(其中 1 条同 NodeKey 重复,后条覆盖)+ 1 条坏行
+	// Same address with different credentials remains distinct configurations.
 	content := strings.Join([]string{importNodeSS, importBrokenLine, importNodeVless, importNodeDup}, "\n")
 	payload, _ := json.Marshal(map[string]any{
 		"content":         base64.StdEncoding.EncodeToString([]byte(content)),
@@ -123,8 +123,8 @@ func TestImportAirport_Success(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.Imported != 2 {
-		t.Errorf("imported = %d, want 2 (3 有效行 - 1 同 key 重复)", resp.Imported)
+	if resp.Imported != 3 {
+		t.Errorf("imported = %d, want 3 distinct configurations", resp.Imported)
 	}
 	if len(resp.Failures) != 1 || resp.Failures[0].Line != 2 {
 		t.Errorf("failures = %+v, want [{line:2}]", resp.Failures)
@@ -138,14 +138,17 @@ func TestImportAirport_Success(t *testing.T) {
 			got++
 		}
 	}
-	if got != 2 {
-		t.Errorf("pool nodes for 手动机场 = %d, want 2", got)
+	if got != 3 {
+		t.Errorf("pool nodes for 手动机场 = %d, want 3", got)
 	}
-	// 后条覆盖前条:同 NodeKey 保留 dup 行的密码
+	passwords := map[string]bool{}
 	for _, n := range fakes.nodes {
-		if n.Server == "node1.example.com" && n.Password != "otherpass" {
-			t.Errorf("dup node password = %q, want otherpass (后条覆盖前条)", n.Password)
+		if n.Server == "node1.example.com" {
+			passwords[n.Password] = true
 		}
+	}
+	if !passwords["password"] || !passwords["otherpass"] {
+		t.Errorf("same-address credentials were collapsed: %v", passwords)
 	}
 
 	// 用量同贴落库

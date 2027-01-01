@@ -157,7 +157,7 @@ import {
   type SlotConflictRow
 } from '@/api/slots'
 import { apiErrorMessage, slotNameTakenMessage } from '../utils'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const props = defineProps<{
   slots: NameSlot[]
@@ -165,7 +165,7 @@ const props = defineProps<{
   loading: boolean
   // 监控总开关(订阅节点监控):关时探测列显示指引而非横杠
   monitorEnabled: boolean
-  // 指派候选:统一行集(机场+自建)
+  // 指派候选:共享节点的本人视图
   nodes: UnifiedNode[]
 }>()
 

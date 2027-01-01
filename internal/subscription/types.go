@@ -26,6 +26,12 @@ const (
 
 // Node 代理节点
 type Node struct {
+	// ID is an opaque, persisted identity assigned by the shared catalog.
+	ID string `json:"node_id,omitempty"`
+	// GlobalDisabled is independent of origin liveness and personal blocks.
+	GlobalDisabled bool `json:"global_disabled,omitempty"`
+	// OriginIDs is internal source membership; public views filter it by owner.
+	OriginIDs []int64 `json:"-"`
 	// 基本信息
 	Name   string `json:"name"`
 	Type   string `json:"type"` // vmess, vless, trojan, ss, ssr, anytls, http, socks5, hysteria, hysteria2, tuic, wireguard 等
@@ -107,6 +113,9 @@ type Node struct {
 	// hysteria2/tuic/ws-opts 等协议特有参数。含凭证故 json:"-",绝不透出到管理面 JSON 或日志;
 	// 持久化到 SQLite nodes.clash_opts 列。
 	ClashOpts map[string]any `json:"-"`
+	// ShareOptions preserves otherwise unmapped share-format connection options.
+	// It contains credentials and must only be persisted inside connection data.
+	ShareOptions map[string]any `json:"-"`
 
 	// Stale 标记节点从机场订阅中消失(保留待清理,订阅生成时排除)
 	Stale bool `json:"stale,omitempty"`
@@ -126,6 +135,14 @@ type Node struct {
 // 避免去重把它们误合并为一个。SNI 为空时退化为 server:port，与历史键保持兼容
 // （既有 node_blocks 名单不失效）。
 func (n *Node) NodeKey() string {
+	if n.ID != "" {
+		return n.ID
+	}
+	return n.LegacyNodeKey()
+}
+
+// LegacyNodeKey is only used by scoped migration of pre-catalog references.
+func (n *Node) LegacyNodeKey() string {
 	if n.SNI != "" {
 		return fmt.Sprintf("%s:%d:%s", n.Server, n.Port, n.SNI)
 	}

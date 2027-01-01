@@ -8,7 +8,7 @@ export type { NodePick }
 // parseNodePicks 把 endpoint.node_picks 原始 JSON 串解析为精选项列表。
 // 双格式兼容(issue #85):旧格式字符串元素视为 {key, 无别名};
 // 非字符串/非合法对象元素被过滤。空串/缺省/非法 JSON 均按空集
-// (与后端 endpointNodePicks 降级语义一致:宁可全量,不把订阅打挂)。
+// 展示解析结果;非空损坏配置由后端维持空范围,不得当作全量保存。
 export function parseNodePicks(raw?: string): NodePick[] {
   if (!raw) return []
   try {
@@ -37,12 +37,16 @@ export function nodePicksCount(ep: { node_picks?: string }): number {
 // 列表展示文案:「精选 N 个节点」/「全量」
 export function nodePicksLabel(ep: { node_picks?: string }): string {
   const n = nodePicksCount(ep)
-  return n > 0 ? `精选 ${n} 个节点` : '全量'
+  return ep.node_picks && ep.node_picks !== '[]' && n === 0
+    ? '精选配置失效（保持限制）'
+    : n > 0
+      ? `精选 ${n} 个节点`
+      : '全量'
 }
 
 // nodePicksBroken 精选配置损坏标记(issue #91):以后端 picks_error 为准
 // (单一事实源,不与后端 ParseNodePicks 形状校验各算一套)。损坏时下发已
-// fail-open 降级为全量,UI 据此显示异常标记。
+// 保留限制并返回空集,UI 据此显示异常标记。
 export function nodePicksBroken(ep: { picks_error?: boolean }): boolean {
   return ep.picks_error === true
 }
@@ -59,22 +63,21 @@ export function filterEndpointsByPicks<T extends { node_picks?: string }>(
   filter: PicksStatusFilter
 ): T[] {
   if (filter === 'all') return endpoints
-  return endpoints.filter((ep) => nodePicksCount(ep) > 0 === (filter === 'picked'))
+  return endpoints.filter(
+    (ep) => Boolean(ep.node_picks && ep.node_picks !== '[]') === (filter === 'picked')
+  )
 }
 
 // ===== 选择器池过滤与分页(issue #86)=====
 
-// PicksPoolTab 池快捷页签:all 全部 | self 仅自建节点 | fav 仅已收藏。
-// 语义与节点管理页筛选对齐(自建 = source 精确 'self-hosted',
-// 收藏 = favorite 为 true,缺省按未收藏)。
-export type PicksPoolTab = 'all' | 'self' | 'fav'
+// 池快捷页签只保留全部和本人收藏。
+export type PicksPoolTab = 'all' | 'fav'
 
 // filterPicksPool 页签 + 关键字(名称/显示名/来源/地区子串,大小写不敏感)过滤池节点。
 // 关键字跨全量池生效(不只当前页),翻页在其后。
 export function filterPicksPool(nodes: Node[], tab: PicksPoolTab, keyword: string): Node[] {
   const kw = keyword.trim().toLowerCase()
   return nodes.filter((n) => {
-    if (tab === 'self' && n.source !== 'self-hosted') return false
     if (tab === 'fav' && n.favorite !== true) return false
     if (!kw) return true
     return [n.name, n.display_name, n.source, n.region].some((s) =>

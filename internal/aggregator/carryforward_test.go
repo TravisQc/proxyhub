@@ -17,36 +17,31 @@ func TestAggregator_CarryForwardDetectionState(t *testing.T) {
 	a, st := newTestAggregator(t)
 
 	// 创建测试机场服务器，返回固定节点
-	node1 := fmt.Sprintf("trojan://pw@127.0.0.1:%d#HK01", closedPort(t))
+	port := closedPort(t)
+	node1 := fmt.Sprintf("trojan://pw@127.0.0.1:%d#HK01", port)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(node1))))
 	}))
 	t.Cleanup(srv.Close)
 
-	if _, err := st.CreateAirport("机场A", srv.URL); err != nil {
+	airport, err := st.CreateAirport("机场A", srv.URL)
+	if err != nil {
 		t.Fatalf("CreateAirport() error = %v", err)
 	}
 
 	detectionTime := time.Now().Add(-1 * time.Hour)
 
-	// 第一轮刷新
-	if err := a.RunOnce(context.Background(), "test"); err != nil {
-		t.Fatalf("RunOnce() first error = %v", err)
+	// 先提交共享身份,再写入明确的真实检测事实,避免伪造比已完成探测更早的结果。
+	seed := &subscription.Node{Name: "HK01", Type: "trojan", Server: "127.0.0.1", Port: port, Password: "pw"}
+	accepted, err := st.CommitAirportSnapshot(airport.ID, airport.Revision, []*subscription.Node{seed})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// 明确模拟一小时前的真实检测。仅时间戳不能区分即时 TCP 检查和真实检测。
-	if len(a.NodesForUser(0)) != 1 {
-		t.Fatalf("first round: nodes len = %d, want 1", len(a.NodesForUser(0)))
-	}
-	previous := *a.NodesForUser(0)[0]
-	previous.Available = false
-	previous.Latency = 999
-	previous.DetectionKind = subscription.DetectionKindReal
-	previous.DetectionLastCheck = detectionTime
-	a.SetNodesForUser(0, []*subscription.Node{&previous})
-	// 持久化修改后的状态（模拟检测完成后的写回）
-	if err := st.SaveNodePool(a.NodesForUser(0)); err != nil {
-		t.Fatalf("save detection state error = %v", err)
+	previous := accepted[0]
+	previous.Available, previous.Latency = false, 999
+	previous.DetectionKind, previous.DetectionLastCheck = subscription.DetectionKindReal, detectionTime
+	if err := st.SaveSharedNodeDetectionResult(previous, "real", "test-real", detectionTime); err != nil {
+		t.Fatal(err)
 	}
 
 	// 第二轮刷新：同一节点（NodeKey 相同）
@@ -75,7 +70,8 @@ func TestAggregator_StaleMissingNodes(t *testing.T) {
 	a, st := newTestAggregator(t)
 
 	// 第一轮：返回两个节点
-	nodes2 := "trojan://pw1@1.1.1.1:8388#HK01\ntrojan://pw2@2.2.2.2:443#JP01"
+	portA, portB := closedPort(t), closedPort(t)
+	nodes2 := fmt.Sprintf("trojan://pw1@127.0.0.1:%d#HK01\ntrojan://pw2@127.0.0.1:%d#JP01", portA, portB)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(nodes2))))
 	}))
@@ -91,7 +87,7 @@ func TestAggregator_StaleMissingNodes(t *testing.T) {
 
 	// 第二轮：修改服务器只返回一个节点（HK01）
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		node1 := "trojan://pw1@1.1.1.1:8388#HK01"
+		node1 := fmt.Sprintf("trojan://pw1@127.0.0.1:%d#HK01", portA)
 		w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(node1))))
 	})
 
@@ -108,9 +104,9 @@ func TestAggregator_StaleMissingNodes(t *testing.T) {
 
 	var hk, jp *subscription.Node
 	for _, n := range nodes {
-		if n.Server == "1.1.1.1" {
+		if n.Port == portA {
 			hk = n
-		} else if n.Server == "2.2.2.2" {
+		} else if n.Port == portB {
 			jp = n
 		}
 	}

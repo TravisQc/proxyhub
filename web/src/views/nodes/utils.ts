@@ -1,9 +1,6 @@
 import axios from 'axios'
 import type { Node } from '@/types'
 
-// 与后端 subscription.SourceSelfHosted 保持一致
-export const SELF_HOSTED = 'self-hosted'
-
 export const NODE_TYPES = [
   'vmess',
   'vless',
@@ -18,8 +15,6 @@ export const NODE_TYPES = [
   'tuic',
   'wireguard'
 ]
-
-export const isSelfHosted = (row: Node): boolean => row.source === SELF_HOSTED
 
 // 解锁检测结果展示(分档/徽标/汇总)见 ./unlock。
 
@@ -61,11 +56,9 @@ export const failReasonText = (reason?: string): string => {
 }
 
 // 订阅口径提示:回答"这个节点为什么没进订阅"。按优先级给出最主要的一条原因;
-// 可用节点也提示仍受关键词/地区过滤影响。自建节点豁免过滤,不得误导为"因不可用被剔除"。
+// 可用节点也提示仍受关键词/地区过滤影响。全站禁用和下架在所有订阅模式前排除。
 export const subscriptionHint = (n: Node): string => {
-  if (isSelfHosted(n)) {
-    return '自建节点豁免订阅过滤，无论可用与否都会进入订阅。'
-  }
+  if (n.global_disabled) return '该节点已被全站禁用，任何个人设置都不能恢复下发。'
   if (n.blocked) {
     return '该节点未进入订阅的原因：已被加入屏蔽名单，订阅生成时被剔除。'
   }
@@ -74,7 +67,7 @@ export const subscriptionHint = (n: Node): string => {
   }
   if (!n.available) {
     if (n.availability_source === 'never') {
-      return '该节点未进入订阅的原因：尚未跑过任何检测，可用状态为默认值；可点「出网快速检测」或等下轮全量刷新（含健康检查）翻牌。'
+      return '该节点未进入订阅的原因：共享检测尚未完成；可提交本节点检测并查看排队进度。'
     }
     return `该节点未进入订阅的原因：当前判定不可用（判定来源：${availabilitySourceText(n)}）,订阅生成时被剔除。`
   }

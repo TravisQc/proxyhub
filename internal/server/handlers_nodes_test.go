@@ -81,10 +81,8 @@ func TestHandleNodeShareURI(t *testing.T) {
 	}
 }
 
-// TestHandleNodeShareURI_ScopedToUserPool 验证 share-uri 按请求者用户空间隔离:
-// 普通用户读不到其他用户池内节点的分享链接(含凭证,跨租户泄露红线),
-// 命中自己池则正常返回;节点属他人时一律 404,不暴露存在性。
-func TestHandleNodeShareURI_ScopedToUserPool(t *testing.T) {
+// Shared connections can be exported by every authenticated user.
+func TestHandleNodeShareURI_SharedAcrossUsers(t *testing.T) {
 	adminNode := &subscription.Node{
 		Name:    "Admin Node",
 		Type:    "vless",
@@ -106,9 +104,8 @@ func TestHandleNodeShareURI_ScopedToUserPool(t *testing.T) {
 		return rec
 	}
 
-	// 普通用户(user 2)请求 admin 池里的节点:404,不泄露
-	if rec := call(UserScope{UserID: 2, Role: store.RoleUser}); rec.Code != http.StatusNotFound {
-		t.Errorf("cross-user status = %d, want %d", rec.Code, http.StatusNotFound)
+	if rec := call(UserScope{UserID: 2, Role: store.RoleUser}); rec.Code != http.StatusOK {
+		t.Errorf("shared export status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	// 属主本人:200 且回放到 RawLink
 	rec := call(UserScope{UserID: 1, Role: store.RoleSuperAdmin})
@@ -163,14 +160,14 @@ func TestHandleNodeShareURI_PrefersRawLink(t *testing.T) {
 func TestHandleNodeShareURI_RawLinkFragmentNormalized(t *testing.T) {
 	rawLink := "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@example.com:8080/?plugin=simple-obfs%3Bobfs%3Dhttp%3Bobfs-host%3Dobfs.example.com#HK+%E9%A6%99%E6%B8%AF+01"
 	node := &subscription.Node{
-		Name:    "HK 香港 01",
-		Type:    "ss",
-		Server:  "example.com",
-		Port:    8080,
-		Cipher:  "aes-256-gcm",
+		Name:     "HK 香港 01",
+		Type:     "ss",
+		Server:   "example.com",
+		Port:     8080,
+		Cipher:   "aes-256-gcm",
 		Password: "password",
-		Source:  "test-source",
-		RawLink: rawLink,
+		Source:   "test-source",
+		RawLink:  rawLink,
 	}
 	s, _ := newTestServer(t, []*subscription.Node{node})
 
@@ -199,8 +196,7 @@ func TestHandleNodeShareURI_RawLinkFragmentNormalized(t *testing.T) {
 	}
 }
 
-// TestHandleNodeShareURI_FallsBackToGenerator 验证 RawLink 缺失时(如自建节点或
-// 本字段引入前解析的节点)端点回退到生成器生成分享 URI(ticket 56)。
+// TestHandleNodeShareURI_FallsBackToGenerator 验证 RawLink 缺失时回退生成分享 URI。
 func TestHandleNodeShareURI_FallsBackToGenerator(t *testing.T) {
 	node := &subscription.Node{
 		Name:   "No Raw Node",
@@ -262,94 +258,5 @@ func TestHandleListNodes_OmitsRawLinkCredentials(t *testing.T) {
 	}
 	if strings.Contains(body, secretUUID) {
 		t.Error("/nodes response leaked node credential (UUID)")
-	}
-}
-
-
-// TestHandleNodeShareURI_SelfHosted 验证自建节点(不在原始池,serve-time 合并才出现)
-// 也能拿到分享 URI(issue:自建节点二维码 404)。修前 handler 只查原始池,自建节点 404。
-func TestHandleNodeShareURI_SelfHosted(t *testing.T) {
-	s, st := newTestServer(t, nil)
-
-	// 库里加自建节点(启用),但原始池里没有它(不复现 serve-time 合并)
-	selfNode := &store.SelfHostedNode{
-		Name:     "我的VPS",
-		Protocol: "vless",
-		Server:   "vps-bb22e394.example.com",
-		Port:     443,
-		UUID:     "00000000-0000-0000-0000-000000000000",
-		Enabled:  true,
-		UserID:   0,
-	}
-	if err := st.CreateSelfHostedNode(selfNode); err != nil {
-		t.Fatalf("create self node: %v", err)
-	}
-
-	nodeKey := selfNode.ToNode().NodeKey()
-	req := httptest.NewRequest("GET", "/api/nodes/"+nodeKey+"/share-uri", nil)
-	req.SetPathValue("nodeKey", nodeKey)
-	rec := httptest.NewRecorder()
-	s.handleNodeShareURI(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200(自建节点应可分享), body = %s", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		URI string `json:"uri"`
-	}
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if !strings.HasPrefix(resp.URI, "vless://") {
-		t.Errorf("uri = %q, want vless:// 开头", resp.URI)
-	}
-	if !strings.Contains(resp.URI, "vps-bb22e394.example.com") {
-		t.Errorf("uri = %q, want 含服务器地址", resp.URI)
-	}
-}
-
-// TestHandleListNodes_SelfHostedSourcePresent issue #50 回归钉死:自建节点经
-// serve-time 合并进 /nodes 视图,且 source 字段恒为 "self-hosted"(前端来源
-// 筛选「自建节点」按此精确匹配)。启用行来自合并;禁用行不在池(前端经
-// /self-nodes 合并补入,见 web/src/views/nodes/selfmerge.test.ts 对应缝)。
-func TestHandleListNodes_SelfHostedSourcePresent(t *testing.T) {
-	srv, st := newTestServer(t, nil)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name:     "自建HK",
-		Protocol: "trojan",
-		Server:   "self50.example.com",
-		Port:     443,
-		Password: "p",
-		Enabled:  true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
-
-	req := httptest.NewRequest("GET", "/api/nodes", nil)
-	rec := httptest.NewRecorder()
-	srv.handleListNodes(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		Nodes []struct {
-			Name   string `json:"name"`
-			Source string `json:"source"`
-		} `json:"nodes"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	found := false
-	for _, n := range resp.Nodes {
-		if n.Name == "自建HK" {
-			found = true
-			if n.Source != "self-hosted" {
-				t.Errorf("self-hosted row source = %q, want \"self-hosted\" (精确匹配筛选依赖)", n.Source)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("enabled self-hosted node missing from /nodes view: %+v", resp.Nodes)
 	}
 }

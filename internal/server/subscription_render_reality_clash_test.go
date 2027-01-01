@@ -1,10 +1,10 @@
 package server
 
 import (
+	"gopkg.in/yaml.v3"
 	"testing"
 
 	"github.com/taliove/proxyhub/internal/subscription"
-	"gopkg.in/yaml.v3"
 )
 
 // realityClashTestPool 订阅渲染缝 fixture(ticket 2 / spec #58,issue #60):

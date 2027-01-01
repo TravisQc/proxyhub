@@ -57,11 +57,18 @@ const ExamSourceStabilityCheck = "stability_check"
 // Source 为来源标记:空串 = 完整体检口径(含精简批量体检);ExamSourceStabilityCheck =
 // "出网+稳定性"检查的缺段报告。
 type ExamReport struct {
-	Source      string              `json:"source,omitempty"`
-	Stability   *StabilityMetrics   `json:"stability,omitempty"`
-	RegionSpeed *RegionSpeedMetrics `json:"region_speed,omitempty"`
-	Unlock      *UnlockMetrics      `json:"unlock,omitempty"`
-	Egress      *EgressMetrics      `json:"egress,omitempty"`
+	Cancelled      bool                `json:"cancelled,omitempty"`
+	Retryable      bool                `json:"retryable,omitempty"`
+	Error          string              `json:"error,omitempty"`
+	StartedAt      time.Time           `json:"started_at,omitempty"`
+	OptionsVersion string              `json:"options_version,omitempty"`
+	ProbeKind      string              `json:"probe_kind,omitempty"`
+	CheckedAt      time.Time           `json:"checked_at,omitempty"`
+	Source         string              `json:"source,omitempty"`
+	Stability      *StabilityMetrics   `json:"stability,omitempty"`
+	RegionSpeed    *RegionSpeedMetrics `json:"region_speed,omitempty"`
+	Unlock         *UnlockMetrics      `json:"unlock,omitempty"`
+	Egress         *EgressMetrics      `json:"egress,omitempty"`
 }
 
 // ExamEvent 体检 SSE 事件(分段推送:sample / region / unlock / section_done / done / error)。
@@ -154,7 +161,7 @@ func stabilityStage(cfg ExamConfig, clk samplerClock, probe StabilityProbe) exam
 }
 
 // ExamStream 单节点深度体检(流式):复用一个代理会话,串行执行各段,通过 emit 实时推送事件。
-func (d *Detector) ExamStream(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
+func (d *Detector) ExamStreamRaw(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
 	cfg := d.resolveExamConfig()
 
 	probe, err := d.stabilityProbeFactory(node)
@@ -210,7 +217,7 @@ func (d *Detector) defaultStabilityProbe(node *subscription.Node) (StabilityProb
 
 	// 单个 client 复用会话(连接复用),整场稳定性采样共用。
 	client := &http.Client{
-		Transport: &http.Transport{DialContext: adapter.DialContext},
+		Transport: d.probeTransport(&http.Transport{DialContext: adapter.DialContext}),
 		Timeout:   timeout,
 	}
 

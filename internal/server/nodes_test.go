@@ -13,126 +13,21 @@ import (
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// nodeMgmtNodes 一组机场节点 + 一个自建节点，用于过滤链断言
+// nodeMgmtNodes includes URL and manual contributions under the same filters.
 func nodeMgmtNodes() []*subscription.Node {
 	return []*subscription.Node{
 		{Name: "香港优选", Type: "ss", Server: "1.1.1.1", Port: 8388,
 			Cipher: "aes-256-gcm", Password: "p", Available: true, Source: "机场A"},
 		{Name: "德国冷门", Type: "ss", Server: "2.2.2.2", Port: 8388,
 			Cipher: "aes-256-gcm", Password: "p", Available: true, Source: "机场A"},
-		{Name: "自建美国", Type: "trojan", Server: "3.3.3.3", Port: 443,
-			Password: "p", TLS: true, Available: true, Source: subscription.SourceSelfHosted},
-	}
-}
-
-func TestSelfNodeAPI_CRUDAndToggle(t *testing.T) {
-	srv, _ := newTestServer(t, nil)
-	h := srv.Handler()
-	cookie := authCookie(t, h)
-
-	// 新增
-	body, _ := json.Marshal(map[string]any{
-		"name": "自建HK", "protocol": "ss", "server": "1.1.1.1", "port": 8388,
-		"cipher": "aes-256-gcm", "password": "pw",
-	})
-	req := httptest.NewRequest("POST", "/api/self-nodes", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("create status = %d, want 200 (body: %s)", w.Code, w.Body.String())
-	}
-
-	// 列表应有 1 个且启用
-	id := listSelfNodesFirstID(t, h, cookie, 1)
-
-	// 编辑
-	upd, _ := json.Marshal(map[string]any{
-		"name": "自建JP", "protocol": "trojan", "server": "2.2.2.2", "port": 443, "password": "np", "tls": true,
-	})
-	req = httptest.NewRequest("PUT", "/api/self-nodes/"+strconv.FormatInt(id, 10), bytes.NewReader(upd))
-	req.AddCookie(cookie)
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("update status = %d, want 200 (body: %s)", w.Code, w.Body.String())
-	}
-
-	// 启停：禁用
-	tg, _ := json.Marshal(map[string]bool{"enabled": false})
-	req = httptest.NewRequest("POST", "/api/self-nodes/"+strconv.FormatInt(id, 10)+"/toggle", bytes.NewReader(tg))
-	req.AddCookie(cookie)
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("toggle status = %d, want 200", w.Code)
-	}
-
-	// 删除
-	req = httptest.NewRequest("DELETE", "/api/self-nodes/"+strconv.FormatInt(id, 10), nil)
-	req.AddCookie(cookie)
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("delete status = %d, want 200", w.Code)
-	}
-	listSelfNodesFirstID(t, h, cookie, 0) // 应为空
-}
-
-func listSelfNodesFirstID(t *testing.T, h http.Handler, cookie *http.Cookie, wantLen int) int64 {
-	t.Helper()
-	req := httptest.NewRequest("GET", "/api/self-nodes", nil)
-	req.AddCookie(cookie)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want 200", w.Code)
-	}
-	var resp struct {
-		Nodes []struct {
-			ID int64 `json:"id"`
-		} `json:"nodes"`
-	}
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	if len(resp.Nodes) != wantLen {
-		t.Fatalf("self-nodes len = %d, want %d", len(resp.Nodes), wantLen)
-	}
-	if wantLen == 0 {
-		return 0
-	}
-	return resp.Nodes[0].ID
-}
-
-func TestSelfNodeAPI_RejectsBadProtocol(t *testing.T) {
-	srv, _ := newTestServer(t, nil)
-	h := srv.Handler()
-	cookie := authCookie(t, h)
-
-	body, _ := json.Marshal(map[string]any{"name": "x", "protocol": "wireguard", "server": "a", "port": 1})
-	req := httptest.NewRequest("POST", "/api/self-nodes", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400 for unsupported protocol", w.Code)
+		{Name: "手动美国", Type: "trojan", Server: "3.3.3.3", Port: 443,
+			Password: "p", TLS: true, Available: true, Source: "手动机场"},
 	}
 }
 
 func TestNodeBlockAPI_HidesNodeFromSubscription(t *testing.T) {
 	srv, st := newTestServer(t, nodeMgmtNodes())
 	h := srv.Handler()
-	// Seed DB with self-hosted node (DB-authoritative after mergeSelfHosted)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name:     "自建美国",
-		Protocol: "trojan",
-		Server:   "3.3.3.3",
-		Port:     443,
-		Password: "p",
-		TLS:      true,
-		Enabled:  true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
 	cookie := authCookie(t, h)
 	ep, _ := st.CreateEndpoint("dev")
 
@@ -146,12 +41,12 @@ func TestNodeBlockAPI_HidesNodeFromSubscription(t *testing.T) {
 		t.Fatalf("block status = %d, want 200 (body: %s)", w.Code, w.Body.String())
 	}
 
-	// 订阅不应含香港优选，但德国冷门与自建仍在
+	// 订阅不应含香港优选，但德国冷门与手动机场节点仍在
 	out := fetchSub(t, h, ep)
 	if strings.Contains(out, "香港优选") {
 		t.Error("blocked node 香港优选 leaked into /sub")
 	}
-	if !strings.Contains(out, "德国冷门") || !strings.Contains(out, "自建美国") {
+	if !strings.Contains(out, "德国冷门") || !strings.Contains(out, "手动美国") {
 		t.Error("non-blocked nodes missing from /sub")
 	}
 
@@ -172,18 +67,6 @@ func TestNodeBlockAPI_HidesNodeFromSubscription(t *testing.T) {
 func TestSubscription_WhitelistKeepsOnlyMatching(t *testing.T) {
 	srv, st := newTestServer(t, nodeMgmtNodes())
 	h := srv.Handler()
-	// Seed DB with self-hosted node (DB-authoritative after mergeSelfHosted)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name:     "自建美国",
-		Protocol: "trojan",
-		Server:   "3.3.3.3",
-		Port:     443,
-		Password: "p",
-		TLS:      true,
-		Enabled:  true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
 	st.SaveSystemSettings(map[string]string{"filter_whitelist": "香港"})
 	ep, _ := st.CreateEndpoint("dev")
 
@@ -194,33 +77,21 @@ func TestSubscription_WhitelistKeepsOnlyMatching(t *testing.T) {
 	if strings.Contains(out, "德国冷门") {
 		t.Error("non-whitelisted 德国冷门 should be filtered out")
 	}
-	// 自建节点豁免白名单，必须始终存在
-	if !strings.Contains(out, "自建美国") {
-		t.Error("self-hosted node must be exempt from whitelist")
+	// Manual contributions obey the same whitelist as URL contributions.
+	if strings.Contains(out, "手动美国") {
+		t.Error("manual airport node bypassed whitelist")
 	}
 }
 
 func TestSubscription_WhitelistThenBlacklistThenBlock(t *testing.T) {
-	// 组合：白名单留"优选/冷门"两地区节点，黑名单排"冷门"，屏蔽排香港 → 只剩自建
+	// 组合：白名单留"优选/冷门"两地区节点，黑名单排"冷门"，屏蔽排香港 → 只剩匹配白名单的手动机场节点
 	nodes := []*subscription.Node{
 		{Name: "香港优选", Type: "ss", Server: "1.1.1.1", Port: 8388, Cipher: "aes-256-gcm", Password: "p", Available: true, Source: "机场A"},
 		{Name: "日本冷门", Type: "ss", Server: "2.2.2.2", Port: 8388, Cipher: "aes-256-gcm", Password: "p", Available: true, Source: "机场A"},
-		{Name: "自建", Type: "trojan", Server: "3.3.3.3", Port: 443, Password: "p", TLS: true, Available: true, Source: subscription.SourceSelfHosted},
+		{Name: "手动优选", Type: "trojan", Server: "3.3.3.3", Port: 443, Password: "p", TLS: true, Available: true, Source: "手动机场"},
 	}
 	srv, st := newTestServer(t, nodes)
 	h := srv.Handler()
-	// Seed DB with self-hosted node (DB-authoritative after mergeSelfHosted)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name:     "自建",
-		Protocol: "trojan",
-		Server:   "3.3.3.3",
-		Port:     443,
-		Password: "p",
-		TLS:      true,
-		Enabled:  true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
 	st.SaveSystemSettings(map[string]string{
 		"filter_whitelist": "优选,冷门", // 两个机场节点都命中白名单
 		"filter_keywords":  "冷门",    // 黑名单排掉日本冷门
@@ -235,8 +106,8 @@ func TestSubscription_WhitelistThenBlacklistThenBlock(t *testing.T) {
 	if strings.Contains(out, "日本冷门") {
 		t.Error("日本冷门 should be removed by blacklist")
 	}
-	if !strings.Contains(out, "自建") {
-		t.Error("self-hosted node must survive all filters")
+	if !strings.Contains(out, "手动优选") {
+		t.Error("matching manual airport node missing")
 	}
 }
 
@@ -258,7 +129,7 @@ func TestPreviewMatchesSubscription(t *testing.T) {
 	srv, st := newTestServer(t, nodeMgmtNodes())
 	h := srv.Handler()
 	cookie := authCookie(t, h)
-	st.SaveSystemSettings(map[string]string{"filter_whitelist": "香港"}) // 只留香港优选（+自建豁免）
+	st.SaveSystemSettings(map[string]string{"filter_whitelist": "香港"}) // 只留香港优选
 	st.BlockNode("9.9.9.9:1")                                          // 无关屏蔽，不影响
 	ep, _ := st.CreateEndpoint("dev")
 

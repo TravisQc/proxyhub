@@ -2,11 +2,11 @@ package server
 
 import (
 	"encoding/base64"
+	"gopkg.in/yaml.v3"
 	"strings"
 	"testing"
 
 	"github.com/taliove/proxyhub/internal/subscription"
-	"gopkg.in/yaml.v3"
 )
 
 // grpc 订阅渲染缝测试(ticket 2 / spec #72,issue #78):

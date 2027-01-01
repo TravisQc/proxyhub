@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -15,12 +16,10 @@ const (
 	defaultTTL = 5 * time.Minute
 )
 
-// jobID 任务身份:同一 owner 内按 kind+key 单实例。
-// ownerUserID=0 为未归属桶(旧任务/启动期任务)。
-// 注意:ticket 07 的 Invariant B(单管理员,所有任务统一挂超管 owner)下,
-// 所有任务同一 owner,跨用户冲突天然不会发生;分片仅为后续多用户演进的接缝。
+// jobID 以显式作用域区分共享执行和各属主的私有父任务。
 type jobID struct {
 	ownerUserID int64
+	scope       Scope
 	kind        string
 	key         string
 }
@@ -257,6 +256,10 @@ func (m *Manager) openFor(userID int64, kind, key string, params json.RawMessage
 // startOrAttach 无任务(或已过期)则启动新任务,否则返回现有任务。
 // force 仅对已收口的旧任务生效:丢弃并重开。created 报告是否本次新启动。
 func (m *Manager) startOrAttach(userID int64, kind, key string, params json.RawMessage, force bool) (*job, bool, error) {
+	return m.startScoped(Request{Scope: ScopePrivate, ActorUserID: userID}, userID, kind, key, params, force)
+}
+
+func (m *Manager) startScoped(request Request, userID int64, kind, key string, params json.RawMessage, force bool) (*job, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -267,11 +270,25 @@ func (m *Manager) startOrAttach(userID int64, kind, key string, params json.RawM
 
 	m.sweepLocked(m.now())
 
-	id := jobID{ownerUserID: userID, kind: kind, key: key}
+	if request.Scope == "" {
+		request.Scope = ScopePrivate
+	}
+	if request.Scope != ScopePrivate && request.Scope != ScopeShared {
+		return nil, false, fmt.Errorf("jobs: invalid scope")
+	}
+	if request.Scope == ScopeShared {
+		userID = 0
+	}
+	id := jobID{ownerUserID: userID, scope: request.Scope, kind: kind, key: key}
 	if j, ok := m.jobs[id]; ok {
 		if force && j.isDone() {
 			delete(m.jobs, id)
 		} else {
+			if m.store != nil {
+				if err := m.store.AttachRequest(j.id, request); err != nil {
+					return nil, false, err
+				}
+			}
 			return j, false, nil
 		}
 	}
@@ -280,8 +297,11 @@ func (m *Manager) startOrAttach(userID int64, kind, key string, params json.RawM
 	// rowID=0 的任务不持久化生命周期,退化为纯内存任务)。
 	var rowID int64
 	if m.store != nil {
-		newID, err := m.store.InsertForUser(userID, kind, key, params)
+		newID, err := m.store.InsertScoped(request, userID, kind, key, params)
 		if err != nil {
+			if request.Scope == ScopeShared {
+				return nil, false, err
+			}
 			m.onErr(fmt.Errorf("jobs: persist start: %w", err))
 		} else {
 			rowID = newID
@@ -289,6 +309,9 @@ func (m *Manager) startOrAttach(userID int64, kind, key string, params json.RawM
 	}
 
 	j := m.newJob(k, key, rowID)
+	executionRequest := request
+	executionRequest.ParentJobID = rowID
+	j.ctx = WithRequest(j.ctx, executionRequest)
 	m.jobs[id] = j
 	// OnStart 在锁内、goroutine 启动前同步调用:让 kind 把运行首步就要读的旁路数据
 	// (体检活节点)原子就位,消除 Run 的 LoadAndDelete 抢先于旁路写入的竞态。
@@ -340,6 +363,9 @@ func (m *Manager) runJob(j *job, params json.RawMessage, cursor string) {
 	}
 
 	runErr := j.kind.Run(j.ctx, params, cursor, emit, progress)
+	if errors.Is(runErr, context.Canceled) {
+		j.requestCancel()
+	}
 
 	var cancelData json.RawMessage
 	hasCancel := false
@@ -350,10 +376,10 @@ func (m *Manager) runJob(j *job, params json.RawMessage, cursor string) {
 	cancelled := j.finalize(m.now(), cancelData, hasCancel, m.bufferCap)
 
 	// OnComplete hook 在 finalize 之后,读权威 cancelled 状态,消除落历史与取消到达时刻的竞态。
-	// 自然完成定义:未取消(cancelled=false)且无错(runErr=nil 或 kind 用错误承载结果)。
-	// Hook 收到 runErr(可能是结果包装),由 kind 解包并决定是否落副作用。
-	naturalCompletion := !cancelled && runErr != nil
-	if naturalCompletion {
+	// 只有显式 CompletionResult 可通过 error 返回值承载成功结果。
+	_, completedResult := runErr.(CompletionResult)
+	naturalCompletion := !cancelled && (runErr == nil || completedResult)
+	if naturalCompletion && runErr != nil {
 		if ch, ok := j.kind.(completionHooker); ok {
 			ch.OnComplete(j.key, runErr)
 		}
@@ -363,17 +389,8 @@ func (m *Manager) runJob(j *job, params json.RawMessage, cursor string) {
 	switch {
 	case cancelled:
 		status = StatusCancelled
-	case runErr != nil:
-		// Hook 已调用,若它未消费 runErr 说明是真失败;若已消费(如 examResult)则是包装的自然完成,仍记 done。
-		if naturalCompletion {
-			if _, ok := j.kind.(completionHooker); ok {
-				status = StatusDone
-			} else {
-				status = StatusFailed
-			}
-		} else {
-			status = StatusFailed
-		}
+	case !naturalCompletion:
+		status = StatusFailed
 	}
 	if m.store != nil && j.id != 0 {
 		if err := m.store.Finish(j.id, status); err != nil {
@@ -397,7 +414,7 @@ func (m *Manager) AttachFor(userID int64, kind, key string) (*Subscription, erro
 		return nil, fmt.Errorf("jobs: unknown kind %q", kind)
 	}
 	m.sweepLocked(m.now())
-	j, ok := m.jobs[jobID{ownerUserID: userID, kind: kind, key: key}]
+	j, ok := m.jobs[jobID{ownerUserID: userID, scope: ScopePrivate, kind: kind, key: key}]
 	m.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("jobs: no job %s/%s to attach", kind, key)
@@ -432,7 +449,7 @@ func (m *Manager) RunningKeysFor(userID int64, kind string) []string {
 	defer m.mu.Unlock()
 	var keys []string
 	for id, j := range m.jobs {
-		if id.kind != kind || id.ownerUserID != userID {
+		if id.kind != kind || id.ownerUserID != userID || id.scope != ScopePrivate {
 			continue
 		}
 		if !j.isDone() {
@@ -450,7 +467,7 @@ func (m *Manager) Cancel(kind, key string) bool {
 // CancelFor 取消指定 owner 的(kind,key)任务(ticket 07)。
 func (m *Manager) CancelFor(userID int64, kind, key string) bool {
 	m.mu.Lock()
-	j, ok := m.jobs[jobID{ownerUserID: userID, kind: kind, key: key}]
+	j, ok := m.jobs[jobID{ownerUserID: userID, scope: ScopePrivate, kind: kind, key: key}]
 	m.mu.Unlock()
 	if !ok {
 		return false
@@ -506,19 +523,20 @@ func (m *Manager) recover(ownOnly bool) error {
 			m.mu.Unlock()
 			continue
 		}
-		if !registered || !k.Resumable() {
+		if !registered || !k.Resumable() || rec.Scope == ScopeShared {
 			m.mu.Unlock()
 			if err := m.store.Finish(rec.ID, StatusInterrupted); err != nil {
 				m.onErr(fmt.Errorf("jobs: mark interrupted: %w", err))
 			}
 			continue
 		}
-		id := jobID{kind: rec.Kind, key: rec.Key}
+		id := jobID{ownerUserID: rec.UserID, scope: rec.Scope, kind: rec.Kind, key: rec.Key}
 		if _, exists := m.jobs[id]; exists {
 			m.mu.Unlock()
 			continue
 		}
 		j := m.newJob(k, rec.Key, rec.ID)
+		j.ctx = WithRequest(j.ctx, Request{Scope: rec.Scope, ActorUserID: rec.ActorUserID, ParentJobID: rec.ID})
 		m.jobs[id] = j
 		params := rec.Params
 		cursor := rec.Cursor

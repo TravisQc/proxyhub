@@ -25,7 +25,7 @@ import { computed, onMounted, ref } from 'vue'
 import SlotManager from './SlotManager.vue'
 import NodeSlotAssignDialog from './NodeSlotAssignDialog.vue'
 import { useNameSlots } from '../composables/useNameSlots'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 defineProps<{ nodes: UnifiedNode[] }>()
 

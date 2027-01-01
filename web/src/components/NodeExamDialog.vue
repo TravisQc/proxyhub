@@ -34,10 +34,12 @@
     />
 
     <template #footer>
-      <el-button v-if="running" :loading="cancelling" @click="cancel">取消体检</el-button>
+      <el-button v-if="running" :loading="cancelling" @click="cancel">停止查看</el-button>
       <el-button v-if="!running && terminal && shareable" @click="openShare">分享</el-button>
-      <el-button v-if="!running && terminal" @click="rerun">重新体检</el-button>
-      <el-button :disabled="running" type="primary" @click="visible = false">关闭</el-button>
+      <el-button v-if="!running && terminal && auth.isSuperAdmin" @click="rerun"
+        >重新体检</el-button
+      >
+      <el-button type="primary" @click="visible = false">关闭</el-button>
     </template>
   </el-dialog>
 
@@ -69,10 +71,12 @@ import { egressSectionComplete } from './exam/examrows'
 import { ExamStream } from './exam/examstream'
 import type { ExamStreamStatus, EventSourceLike } from './exam/examstream'
 import { appBase } from '@/utils/base'
+import { useAuthStore } from '@/stores/auth'
 import ExamReportLayout from './exam/ExamReportLayout.vue'
 import ExamShareDialog from './exam/ExamShareDialog.vue'
 import type { ExamReport } from '@/types'
 
+const auth = useAuthStore()
 const visible = ref(false)
 const nodeName = ref('')
 const nodeServer = ref('')
@@ -86,7 +90,7 @@ const unlockResults = ref<ExamUnlockResult[]>([])
 const egress = ref<ExamEgressMetrics | null>(null)
 const terminalError = ref('')
 
-let payload: { self_node_id?: number; node_key?: string } = {}
+let payload: { node_key?: string } = {}
 let stream: ExamStream | null = null
 
 // 运行态:连接中 / 直播中 / 重连中(可取消)。
@@ -154,7 +158,7 @@ const openShare = () => {
   shareVisible.value = true
 }
 
-const open = (p: { self_node_id?: number; node_key?: string }, name: string, server = '') => {
+const open = (p: { node_key?: string }, name: string, server = '') => {
   payload = p
   nodeName.value = name
   nodeServer.value = server
@@ -178,7 +182,6 @@ const reset = () => {
 
 const buildParams = () => {
   const params = new URLSearchParams()
-  if (payload.self_node_id) params.set('self_node_id', String(payload.self_node_id))
   if (payload.node_key) params.set('node_key', payload.node_key)
   return params
 }
@@ -227,15 +230,13 @@ const onTerminal = (frame: ExamEvent) => {
 }
 
 const cancel = () => {
-  if (!stream || cancelling.value) return
-  cancelling.value = true
-  stream.cancel(`${appBase()}/api/nodes/exam/cancel?${buildParams()}`).catch((err) => {
-    console.error('cancel exam error', err)
-    cancelling.value = false
-  })
+  visible.value = false
+  stream?.dispose()
+  stream = null
 }
 
 const rerun = () => {
+  if (!auth.isSuperAdmin) return
   reset()
   runExam(true)
 }

@@ -17,7 +17,7 @@ const ExamStabilityKindName = "exam_stability"
 // 返回报告带 source=stability_check 来源标记:落 exam_history 时可与完整四段体检区分,
 // "最近体检"消费方(节点列表稳定性分/总分/体检历史时间线)只认完整体检口径,不被
 // 本检查的缺段报告抢占。
-func (d *Detector) ExamStreamEgressStability(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
+func (d *Detector) ExamStreamEgressStabilityRaw(ctx context.Context, node *subscription.Node, emit func(ExamEvent)) ExamReport {
 	cfg := d.resolveExamConfig()
 
 	probe, err := d.stabilityProbeFactory(node)

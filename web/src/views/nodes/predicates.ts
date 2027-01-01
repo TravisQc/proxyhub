@@ -7,7 +7,7 @@ import type { ScoreLevel } from '@/components/exam/stability'
 
 // NodeFilterCriteria 是筛选条件的结构化描述。null/''/空数组一律表示"该维度不筛选"。
 export interface NodeFilterCriteria {
-  source: string // '' 全部 | 'self-hosted' 仅自建 | 具体机场名（精确）
+  source: string // '' 全部 | 'shared' 共享来源 | 本人机场名（精确）
   region: string // '' | 国家码（大小写不敏感，精确）
   type: string // '' | 协议类型（精确）
   available: boolean | null // null 不筛选
@@ -43,7 +43,7 @@ export const emptyCriteria = (): NodeFilterCriteria => ({
 
 export const matchesSource = (n: Node, source: string): boolean => {
   if (!source) return true
-  return n.source === source // 'self-hosted' 与具体机场名统一走精确匹配
+  return n.source === source // 服务端仅提供本人来源名或共享来源概要
 }
 
 export const matchesRegion = (n: Node, region: string): boolean =>

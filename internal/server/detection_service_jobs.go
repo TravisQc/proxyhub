@@ -25,6 +25,8 @@ type DetectionServiceJobs struct {
 	getTargets func() ([]detection.Target, error)
 
 	// 当前任务状态(内存缓存,从订阅事件聚合)
+	userID         int64
+	users          map[int64]*DetectionServiceJobs
 	mu             sync.Mutex
 	currentStatus  DetectionStatus
 	latestEvents   []jobs.Event
@@ -55,7 +57,33 @@ func NewDetectionServiceJobs(
 }
 
 // TriggerDetection 启动批量检测任务:圈定范围 -> 启动 job -> 后台聚合事件更新状态。
-func (ds *DetectionServiceJobs) TriggerDetection(_ context.Context, scope DetectionScope) error {
+func (ds *DetectionServiceJobs) TriggerDetection(ctx context.Context, scope DetectionScope) error {
+	return ds.TriggerDetectionFor(ctx, jobs.RequestFromContext(ctx).ActorUserID, scope)
+}
+
+// TriggerDetectionFor separates private ownership from the authenticated actor.
+func (ds *DetectionServiceJobs) TriggerDetectionFor(ctx context.Context, owner int64, scope DetectionScope) error {
+	return ds.forUser(owner).trigger(ctx, scope)
+}
+
+func (ds *DetectionServiceJobs) forUser(userID int64) *DetectionServiceJobs {
+	if userID == 0 || ds.userID == userID {
+		return ds
+	}
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if ds.users == nil {
+		ds.users = make(map[int64]*DetectionServiceJobs)
+	}
+	if child := ds.users[userID]; child != nil {
+		return child
+	}
+	child := &DetectionServiceJobs{userID: userID, batchMgr: ds.batchMgr, detector: ds.detector, store: ds.store, logger: ds.logger, getNodes: ds.getNodes, getTargets: ds.getTargets}
+	ds.users[userID] = child
+	return child
+}
+
+func (ds *DetectionServiceJobs) trigger(requestCtx context.Context, scope DetectionScope) error {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 
@@ -65,7 +93,7 @@ func (ds *DetectionServiceJobs) TriggerDetection(_ context.Context, scope Detect
 	}
 
 	// 圈定节点范围(复用既有 selectNodes 逻辑)
-	allNodes := ds.getNodes()
+	allNodes := filterStaleNodes(ds.getNodes())
 	nodesToDetect := selectNodes(allNodes, scope)
 	if len(nodesToDetect) == 0 {
 		return fmt.Errorf("no nodes to detect")
@@ -78,12 +106,12 @@ func (ds *DetectionServiceJobs) TriggerDetection(_ context.Context, scope Detect
 	}
 
 	// 启动任务(通过 BatchDetectionManager);scope.Type 记入 params 供任务中心展示范围
-	if err := ds.batchMgr.Trigger(nodeKeys, scope.Type); err != nil {
+	if err := ds.batchMgr.TriggerRequestFor(requestCtx, ds.userID, nodeKeys, scope.Type); err != nil {
 		return fmt.Errorf("start batch detection: %w", err)
 	}
 
 	// 订阅任务事件并启动后台聚合器
-	sub := ds.batchMgr.Subscribe()
+	sub := ds.batchMgr.SubscribeFor(ds.userID)
 	ctx, cancel := context.WithCancel(context.Background())
 	ds.activeSub = sub
 	ds.stopAggregator = cancel
@@ -180,7 +208,7 @@ func (ds *DetectionServiceJobs) CancelDetection() error {
 		return fmt.Errorf("no detection running")
 	}
 
-	if !ds.batchMgr.Cancel() {
+	if !ds.batchMgr.CancelFor(ds.userID) {
 		return fmt.Errorf("cancel failed")
 	}
 
@@ -244,4 +272,11 @@ func (ds *DetectionServiceJobs) TestBandwidthStream(ctx context.Context, node *s
 // ExamStream 单节点深度体检流式版本。
 func (ds *DetectionServiceJobs) ExamStream(ctx context.Context, node *subscription.Node, emit func(detection.ExamEvent)) detection.ExamReport {
 	return ds.detector.ExamStream(ctx, node, emit)
+}
+
+func (ds *DetectionServiceJobs) CancelDetectionFor(userID int64) error {
+	return ds.forUser(userID).CancelDetection()
+}
+func (ds *DetectionServiceJobs) GetStatusFor(userID int64) DetectionStatus {
+	return ds.forUser(userID).GetStatus()
 }

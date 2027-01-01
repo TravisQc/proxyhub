@@ -5,9 +5,25 @@ import {
   isRunning,
   parseProgress,
   parseCursor,
+  parseJobParams,
   scopeLabel,
   jobTrigger
 } from './jobmeta'
+
+describe('parseJobParams', () => {
+  it('reads API objects and legacy JSON strings consistently', () => {
+    const params = { node_id: 'node-shared', kind: 'exam', scope: 'selected', node_keys: ['a'] }
+    expect(parseJobParams(params)).toEqual(params)
+    expect(parseJobParams(JSON.stringify(params))).toEqual(params)
+    expect(scopeLabel({ kind: 'batch_exam', key: 'batch_exam', params })).toBe('选中 1 个节点')
+  })
+
+  it('rejects empty, malformed and non-object params', () => {
+    for (const params of [undefined, null, '', 'bad-json', 'null', '[]', '123']) {
+      expect(parseJobParams(params)).toBeNull()
+    }
+  })
+})
 
 describe('kindLabel', () => {
   it('已知 kind 映射中文名', () => {

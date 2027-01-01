@@ -323,8 +323,8 @@ func TestPullGuardE2E_GeoThreeModes(t *testing.T) {
 		t.Fatalf("UpdateEndpointGeoConfig enforce: %v", err)
 	}
 
-	const cnIP = "1.2.4.8"   // CN from geoTable
-	const usIP = "8.8.8.8"   // US from geoTable
+	const cnIP = "1.2.4.8" // CN from geoTable
+	const usIP = "8.8.8.8" // US from geoTable
 
 	// Off mode: both IPs succeed, no geo trace.
 	for _, ip := range []string{cnIP, usIP} {

@@ -106,7 +106,7 @@ func waitForStatus(t *testing.T, svc *DetectionServiceJobs, want bool) {
 func TestDetectionService_GetStatus_JobsBased(t *testing.T) {
 	nodes := []*subscription.Node{
 		{Name: "node1", Type: "vmess", Server: "example.com", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"},
-		{Name: "node2", Type: "vmess", Server: "example.com", Port: 443, UUID: "00000000-0000-0000-0000-000000000001"},
+		{Name: "node2", Type: "vmess", Server: "example.com", Port: 444, UUID: "00000000-0000-0000-0000-000000000000"},
 	}
 
 	var processedCount int
@@ -176,8 +176,8 @@ func TestDetectionService_ScopeSelection(t *testing.T) {
 	nodes := []*subscription.Node{
 		// NodeKey 由 server:port 构成,必须互异,否则 selected 范围匹配会把同 key 节点全选进来。
 		{Name: "node1", Type: "vmess", Server: "example.com", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"},
-		{Name: "node2", Type: "vmess", Server: "example.com", Port: 444, UUID: "00000000-0000-0000-0000-000000000001"},
-		{Name: "node3", Type: "vmess", Server: "example.com", Port: 445, UUID: "00000000-0000-0000-0000-000000000002"},
+		{Name: "node2", Type: "vmess", Server: "example.com", Port: 444, UUID: "00000000-0000-0000-0000-000000000000"},
+		{Name: "node3", Type: "vmess", Server: "example.com", Port: 445, UUID: "00000000-0000-0000-0000-000000000000"},
 	}
 
 	var detectedNodes []*subscription.Node

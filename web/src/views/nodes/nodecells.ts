@@ -6,7 +6,7 @@ import {
   type ExamBadge
 } from '@/components/exam/examhistory'
 import { isGenericTarget } from './unlock'
-import type { UnifiedNode } from './selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 import { tagLabel } from '@/utils/taglabels'
 
 // 统一节点表的单元格视图模型:与渲染解耦的纯计算,便于单测。
@@ -33,19 +33,28 @@ export const stateTags = (n: UnifiedNode): StateTag[] => {
   const tags: StateTag[] = []
   if (n.blocked) tags.push({ label: '已屏蔽', tone: 'warning' })
   if (n.stale) tags.push({ label: '已下架', tone: 'info' })
-  if (n.enabled === false) tags.push({ label: '禁用', tone: 'info' })
+  if (n.global_disabled) tags.push({ label: '全站禁用', tone: 'info' })
   return tags
 }
 
 // 健康状态色点(延迟列):禁用/未测为灰点,不可用为红点,可用且有延迟为绿点。
 export type HealthTone = 'success' | 'danger' | 'muted'
 export const healthTone = (n: UnifiedNode): HealthTone => {
-  if (n.enabled === false) return 'muted'
+  if (n.global_disabled) return 'muted'
+  if (
+    n.probe_status === 'queued' ||
+    n.probe_status === 'running' ||
+    n.availability_source === 'never'
+  )
+    return 'muted'
   if (!n.available) return 'danger'
   return n.latency > 0 ? 'success' : 'muted'
 }
 export const healthLabel = (n: UnifiedNode): string => {
-  if (n.enabled === false) return '已禁用'
+  if (n.global_disabled) return '全站禁用'
+  if (n.probe_status === 'queued') return '排队中'
+  if (n.probe_status === 'running') return '检测中'
+  if (n.availability_source === 'never') return '未检测'
   if (!n.available) return '不可用'
   return n.latency > 0 ? '可用' : '未检测'
 }

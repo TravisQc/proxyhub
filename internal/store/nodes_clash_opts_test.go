@@ -6,7 +6,7 @@ import (
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-func TestNodePool_ClashOptsRoundTrip(t *testing.T) {
+func TestSharedNodeClashOptsRoundTrip(t *testing.T) {
 	st := newTestStore(t)
 	defer st.Close()
 
@@ -44,18 +44,32 @@ func TestNodePool_ClashOptsRoundTrip(t *testing.T) {
 		},
 	}
 
-	if err := st.SaveNodePool(nodes); err != nil {
+	airport, err := st.CreateManualAirportForUser(7, "clash-airport")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CommitAirportSnapshot(airport.ID, airport.Revision, nodes); err != nil {
 		t.Fatalf("SaveNodePool() error = %v", err)
 	}
 
-	loaded, err := st.LoadNodePool()
+	loaded, err := st.LoadSharedNodesForAirport(airport.ID)
 	if err != nil {
 		t.Fatalf("LoadNodePool() error = %v", err)
 	}
 	if len(loaded) != 2 {
 		t.Fatalf("LoadNodePool() count = %d, want 2", len(loaded))
 	}
-	got := loaded[0]
+	var got, strict *subscription.Node
+	for _, n := range loaded {
+		if n.Type == "hysteria2" {
+			got = n
+		} else {
+			strict = n
+		}
+	}
+	if got == nil || strict == nil {
+		t.Fatal("missing saved connection")
+	}
 	if got.Type != "hysteria2" {
 		t.Errorf("Type = %q, want hysteria2", got.Type)
 	}
@@ -71,7 +85,7 @@ func TestNodePool_ClashOptsRoundTrip(t *testing.T) {
 	if up, ok := got.ClashOpts["up"].(int); !ok || up != 20 {
 		t.Errorf("ClashOpts[up] = %#v (%T), want int(20)", got.ClashOpts["up"], got.ClashOpts["up"])
 	}
-	if loaded[1].Insecure {
+	if strict.Insecure {
 		t.Errorf("strict node Insecure = true, want false")
 	}
 }
@@ -80,7 +94,7 @@ func TestStore_BackfillsNodeInsecureFromClashOpts(t *testing.T) {
 	st := newTestStore(t)
 	defer st.Close()
 
-	if err := st.SaveNodePool([]*subscription.Node{
+	if err := seedLegacyNodes(st, []*subscription.Node{
 		{
 			Name: "HTTP-INSECURE", Type: "http", Server: "shared.example.com", Port: 443, TLS: true, Source: "clash", UserID: 1,
 			ClashOpts: map[string]any{"type": "http", "server": "shared.example.com", "port": 443, "tls": true, "skip-cert-verify": true},
@@ -101,7 +115,7 @@ func TestStore_BackfillsNodeInsecureFromClashOpts(t *testing.T) {
 		t.Fatalf("addNodeInsecureColumn() error = %v", err)
 	}
 
-	loaded, err := st.LoadNodePool()
+	loaded, err := loadLegacyNodesForTest(st)
 	if err != nil {
 		t.Fatalf("LoadNodePool() error = %v", err)
 	}

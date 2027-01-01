@@ -9,6 +9,7 @@ import (
 
 	"github.com/taliove/proxyhub/internal/aggregator"
 	"github.com/taliove/proxyhub/internal/airporttest"
+	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/store"
 )
 
@@ -69,7 +70,7 @@ func (s *Server) handleAirportTest(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return 0, key, false, err
 		}
-		rowID, started, err := s.airportTestJobs.OpenIDForceFor(airport.UserID, airporttest.JobKindName, key, params)
+		rowID, started, err := s.airportTestJobs.OpenIDForceScoped(jobs.RequestFromContext(r.Context()), airport.UserID, airporttest.JobKindName, key, params)
 		return rowID, key, started, err
 	}
 

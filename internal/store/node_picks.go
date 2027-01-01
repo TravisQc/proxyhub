@@ -16,8 +16,9 @@ import (
 // NodePick 精选项:Key = NodeKey(精选按它记忆,机场改名仍命中);
 // Alias 可选,留空 = 跟随命名链(标准化/改名覆盖 -> 订阅级模板)。
 type NodePick struct {
-	Key   string `json:"key"`
-	Alias string `json:"alias,omitempty"`
+	Key           string `json:"key"`
+	Alias         string `json:"alias,omitempty"`
+	InvalidReason string `json:"invalid_reason,omitempty"`
 }
 
 // UnmarshalJSON 双格式兼容:JSON 字符串 -> 仅 Key(旧格式);
@@ -30,8 +31,9 @@ func (p *NodePick) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	var obj struct {
-		Key   string `json:"key"`
-		Alias string `json:"alias"`
+		Key           string `json:"key"`
+		Alias         string `json:"alias"`
+		InvalidReason string `json:"invalid_reason"`
 	}
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return fmt.Errorf("node pick must be a NodeKey string or {key, alias} object")
@@ -44,6 +46,7 @@ func (p *NodePick) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("node pick object requires non-empty key")
 	}
 	p.Key, p.Alias = obj.Key, obj.Alias
+	p.InvalidReason = obj.InvalidReason
 	return nil
 }
 

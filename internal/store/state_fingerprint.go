@@ -13,8 +13,8 @@ import (
 )
 
 // FingerprintVersion 留存数据指纹格式版本。
-// 版本历史: 2 = 首个落地版本(production-release ticket 03)。
-const FingerprintVersion = 2
+// 版本历史: 3 = 共享节点目录取代已退役自建节点集合。
+const FingerprintVersion = 3
 
 // minAuthenticationKeyLen 认证密钥最小长度(字节)。HMAC 密钥过短会失去防伪意义。
 const minAuthenticationKeyLen = 32
@@ -26,7 +26,7 @@ var coreTables = []string{
 	"settings",
 	"endpoints",
 	"airports",
-	"self_hosted_nodes",
+	"shared_nodes",
 	"distribution_paths",
 	"distribution_nodes",
 }
@@ -84,7 +84,7 @@ func (s *Store) RetainedStateFingerprint(authenticationKey []byte) (RetainedStat
 		{"settings", loadSettingRecords},
 		{"endpoints", loadEndpointRecords},
 		{"airports", loadAirportRecords},
-		{"self_hosted_nodes", loadSelfHostedNodeRecords},
+		{"shared_nodes", loadSharedNodeRecords},
 		{"distribution_paths", loadDistributionPathRecords},
 		{"distribution_nodes", loadDistributionNodeRecords},
 	}
@@ -291,41 +291,24 @@ func loadAirportRecords(db *sql.DB, key []byte) ([]RecordFingerprint, error) {
 	return records, rows.Err()
 }
 
-// loadSelfHostedNodeRecords self_hosted_nodes: 身份=id;覆盖协议/地址/端口等稳定配置。
-// uuid 与 password 是代理凭证(机密),不读取、不进入摘要。
-func loadSelfHostedNodeRecords(db *sql.DB, key []byte) ([]RecordFingerprint, error) {
-	rows, err := db.Query(`SELECT id, name, protocol, server, port, cipher, alter_id,
-		network, tls, region_code, grpc_service_name, grpc_authority, enabled FROM self_hosted_nodes`)
+// loadSharedNodeRecords fingerprints stable public catalog state only.
+// Credential-bearing JSON and private connection fingerprints are not read.
+func loadSharedNodeRecords(db *sql.DB, key []byte) ([]RecordFingerprint, error) {
+	rows, err := db.Query("SELECT node_id, global_disabled FROM shared_nodes")
 	if err != nil {
-		return nil, fmt.Errorf("查询 self_hosted_nodes: %w", err)
+		return nil, err
 	}
 	defer rows.Close()
-
 	var records []RecordFingerprint
 	for rows.Next() {
-		var id int64
-		var name, protocol, server, cipher, network, regionCode, grpcServiceName, grpcAuthority string
-		var port, alterID, tls, enabled int
-		if err := rows.Scan(&id, &name, &protocol, &server, &port, &cipher, &alterID,
-			&network, &tls, &regionCode, &grpcServiceName, &grpcAuthority, &enabled); err != nil {
-			return nil, fmt.Errorf("扫描 self_hosted_nodes: %w", err)
+		var id string
+		var disabled int
+		if err := rows.Scan(&id, &disabled); err != nil {
+			return nil, err
 		}
-		identity := strconv.FormatInt(id, 10)
 		records = append(records, RecordFingerprint{
-			IDHash: recordIDHash(key, "self_hosted_nodes", identity),
-			Digest: recordDigest(key, "self_hosted_nodes", identity,
-				"name="+name,
-				"protocol="+protocol,
-				"server="+server,
-				"port="+strconv.Itoa(port),
-				"cipher="+cipher,
-				"alter_id="+strconv.Itoa(alterID),
-				"network="+network,
-				"tls="+strconv.Itoa(tls),
-				"region_code="+regionCode,
-				"grpc_service_name="+grpcServiceName,
-				"grpc_authority="+grpcAuthority,
-				"enabled="+strconv.Itoa(enabled)),
+			IDHash: recordIDHash(key, "shared_nodes", id),
+			Digest: recordDigest(key, "shared_nodes", id, "global_disabled="+strconv.Itoa(disabled)),
 		})
 	}
 	return records, rows.Err()

@@ -109,7 +109,6 @@ func TestTemplateLibrarySuperAdminOwnLibrary(t *testing.T) {
 	}
 }
 
-
 // TestTemplateLibraryQuotaHTTP verifies the quota contract at the HTTP layer:
 // exceeding max_templates returns 403 with the "template quota exceeded" error
 // body the frontend keys on.
@@ -140,6 +139,7 @@ func TestTemplateLibraryQuotaHTTP(t *testing.T) {
 		t.Errorf("quota error body should contain 'template quota exceeded', got: %s", rec.Body.String())
 	}
 }
+
 // TestSubscriptionSoftReferenceHTTP verifies end-to-end over HTTP that deleting
 // a template bound to an endpoint leaves /sub rendering (fallback to the user
 // default), never a 5xx.

@@ -28,7 +28,10 @@ export function useNodePool() {
       const data = await client.get<unknown, NodePage>('/nodes', {
         params: { page: 1, page_size: POOL_PAGE_SIZE }
       })
-      nodes.value = data.nodes || []
+      nodes.value = (data.nodes || []).map((node) => ({
+        ...node,
+        node_key: node.node_id || node.node_key
+      }))
       lastUpdate.value = data.last_update || ''
     } finally {
       loading.value = false

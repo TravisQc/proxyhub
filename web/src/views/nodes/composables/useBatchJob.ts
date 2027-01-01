@@ -62,6 +62,10 @@ export function useBatchJob(opts: BatchJobOptions, onDone?: () => void) {
   ) => {
     const actionLabel = label ?? opts.actionLabel
     if (running.value) return
+    if (nodeKeys.length === 0) {
+      ElMessage.warning('请先选择节点')
+      return
+    }
     try {
       await client.post(opts.startUrl, { node_keys: nodeKeys, ...extraBody })
       running.value = true
@@ -77,14 +81,8 @@ export function useBatchJob(opts: BatchJobOptions, onDone?: () => void) {
   }
 
   const cancel = async () => {
-    try {
-      await client.post(opts.cancelUrl, {})
-      finish()
-      ElMessage.info(`已取消${opts.actionLabel}`)
-      onDone?.()
-    } catch {
-      finish()
-    }
+    finish()
+    ElMessage.info('已停止查看进度，共享检测继续运行')
   }
 
   onUnmounted(stopPolling)

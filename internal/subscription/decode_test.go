@@ -33,7 +33,7 @@ func TestParseWithStats_Failures(t *testing.T) {
 		"",                  // line 2: empty,不计数
 		"not-a-node",        // line 3: 失败
 		"http://bad-prefix", // line 4: 失败
-		"剩余流量 100GB",      // line 5: 无法解析(非协议前缀),失败
+		"剩余流量 100GB",        // line 5: 无法解析(非协议前缀),失败
 	}, "\n")
 
 	res := ParseWithStats(content, "测试机场")
@@ -72,23 +72,30 @@ func TestParseWithStats_FailuresCapped(t *testing.T) {
 }
 
 func TestDedupeByNodeKey_LastWins(t *testing.T) {
-	n1 := &Node{Name: "A", Server: "node1.example.com", Port: 443, Password: "first"}
-	n2 := &Node{Name: "B", Server: "node2.example.com", Port: 443, Password: "keep"}
-	n3 := &Node{Name: "A-dup", Server: "node1.example.com", Port: 443, Password: "last"}
+	n1 := &Node{Name: "A", Type: "trojan", Server: "node1.example.com", Port: 443, Password: "same"}
+	n2 := &Node{Name: "B", Type: "trojan", Server: "node2.example.com", Port: 443, Password: "keep"}
+	n3 := &Node{Name: "A-dup", Type: "trojan", Server: "node1.example.com", Port: 443, Password: "same"}
 
 	out := DedupeByNodeKey([]*Node{n1, n2, n3})
 	if len(out) != 2 {
 		t.Fatalf("deduped = %d, want 2", len(out))
 	}
-	if out[0].Password != "last" {
-		t.Errorf("out[0].Password = %q, want %q (后条覆盖前条)", out[0].Password, "last")
+	if out[0].Name != "A-dup" {
+		t.Errorf("out[0].Name = %q, want A-dup (last equivalent connection wins)", out[0].Name)
 	}
 	if out[1].Password != "keep" {
 		t.Errorf("out[1].Password = %q, want %q", out[1].Password, "keep")
 	}
 	// 入参不被修改
-	if n1.Password != "first" {
+	if n1.Name != "A" || n1.Password != "same" {
 		t.Errorf("input mutated: n1.Password = %q", n1.Password)
 	}
 }
 
+func TestDedupeByNodeKeyKeepsDistinctCredentials(t *testing.T) {
+	a := &Node{Type: "trojan", Server: "example.com", Port: 443, Password: "synthetic-a"}
+	b := &Node{Type: "trojan", Server: "example.com", Port: 443, Password: "synthetic-b"}
+	if len(DedupeByNodeKey([]*Node{a, b})) != 2 {
+		t.Fatal("different credentials at one address must remain distinct")
+	}
+}

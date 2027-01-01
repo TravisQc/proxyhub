@@ -12,21 +12,9 @@
     <template v-else>
       <el-alert type="warning" :closable="false" class="cleanup-summary">
         <template #title>
-          将处理 {{ failedNodes.length }} 个不可用节点：机场 {{ airportCount }} 个、自建
-          {{ selfCount }} 个
+          将为本人屏蔽 {{ failedNodes.length }} 个不可用节点，共享池和他人订阅保持原状。
         </template>
       </el-alert>
-      <el-form label-width="110px">
-        <el-form-item label="机场节点">
-          <el-tag type="info" size="small">批量屏蔽（{{ airportCount }} 个）</el-tag>
-        </el-form-item>
-        <el-form-item label="自建节点处理">
-          <el-radio-group v-model="selfAction">
-            <el-radio value="disable">禁用（可恢复）</el-radio>
-            <el-radio value="delete">删除（不可恢复）</el-radio>
-          </el-radio-group>
-        </el-form-item>
-      </el-form>
     </template>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
@@ -43,13 +31,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { Node, NodePage } from '@/types'
 import client from '@/api/client'
-import { apiErrorMessage, isSelfHosted } from '../utils'
+import { apiErrorMessage } from '../utils'
 
-// 清理失败节点闭环:机场节点批量屏蔽,自建节点禁用/删除(二次确认,不可逆感操作)。
+// 清理失败节点只批量加入当前用户屏蔽名单。
 const props = defineProps<{
   detecting: boolean
   // 由装配层注入共享的检测触发器,完成后回调刷新失败列表
@@ -63,11 +51,6 @@ const emit = defineEmits<{
 const visible = ref(false)
 const running = ref(false)
 const failedNodes = ref<Node[]>([])
-const selfAction = ref<'disable' | 'delete'>('disable')
-
-const airportCount = computed(() => failedNodes.value.filter((n) => !isSelfHosted(n)).length)
-const selfCount = computed(() => failedNodes.value.filter((n) => isSelfHosted(n)).length)
-
 // reloadFailedNodes 拉取全部不可用节点(排除已下架的,已不在订阅无需再处理)
 const reloadFailedNodes = async () => {
   try {
@@ -85,7 +68,6 @@ const reloadFailedNodes = async () => {
 
 const open = async () => {
   await reloadFailedNodes()
-  selfAction.value = 'disable'
   visible.value = true
 }
 
@@ -98,15 +80,13 @@ const detectAllThenReload = () => {
 }
 
 const confirmCleanup = async () => {
-  const airportKeys = failedNodes.value.filter((n) => !isSelfHosted(n)).map((n) => n.node_key)
-  const selfKeys = failedNodes.value.filter((n) => isSelfHosted(n)).map((n) => n.node_key)
-
-  const actionLabel = selfAction.value === 'delete' ? '删除' : '禁用'
+  const keys = failedNodes.value.map((n) => n.node_id || n.node_key)
+  if (keys.length === 0) return
   try {
     await ElMessageBox.confirm(
-      `将屏蔽 ${airportKeys.length} 个机场节点，${actionLabel} ${selfKeys.length} 个自建节点。此操作${selfAction.value === 'delete' ? '不可恢复' : '可恢复'},确认？`,
+      '将为本人屏蔽 ' + keys.length + ' 个共享节点，可在屏蔽名单中恢复。确认？',
       '二次确认',
-      { type: 'warning', confirmButtonText: `确认${actionLabel}`, cancelButtonText: '取消' }
+      { type: 'warning', confirmButtonText: '确认屏蔽', cancelButtonText: '取消' }
     )
   } catch {
     return
@@ -114,25 +94,11 @@ const confirmCleanup = async () => {
 
   running.value = true
   try {
-    let blocked = 0
-    let processed = 0
-    // 机场节点批量屏蔽
-    if (airportKeys.length > 0) {
-      const r = await client.post<unknown, { blocked: number }>('/nodes/cleanup', {
-        node_keys: airportKeys,
-        action: 'block'
-      })
-      blocked = r.blocked || 0
-    }
-    // 自建节点禁用/删除
-    if (selfKeys.length > 0) {
-      const r = await client.post<unknown, { disabled: number; deleted: number }>(
-        '/nodes/cleanup',
-        { node_keys: selfKeys, action: selfAction.value }
-      )
-      processed = (r.disabled || 0) + (r.deleted || 0)
-    }
-    ElMessage.success(`已屏蔽 ${blocked} 个机场节点，${actionLabel} ${processed} 个自建节点`)
+    const r = await client.post<unknown, { blocked: number }>('/nodes/cleanup', {
+      node_keys: keys,
+      action: 'block'
+    })
+    ElMessage.success('已为本人屏蔽 ' + (r.blocked || 0) + ' 个节点')
     visible.value = false
     emit('done')
   } catch (e) {

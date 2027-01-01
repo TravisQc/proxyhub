@@ -31,7 +31,7 @@ func (s *Server) handleGlobalStats(w http.ResponseWriter, r *http.Request) {
 
 	// 补充节点池按地区统计(同一用户口径:uid=0 超管看合并池)
 	byRegion := make(map[string]int)
-	nodes := s.nodes.NodesForUser(uid)
+	nodes := filterStaleNodes(s.nodes.Nodes())
 	for _, node := range nodes {
 		byRegion[node.Region]++
 	}

@@ -78,7 +78,6 @@ func indexExists(t *testing.T, s *Store, indexName string) bool {
 var userIDTables = []string{
 	"endpoints",
 	"airports",
-	"self_hosted_nodes",
 	"nodes",
 	"node_blocks",
 	"node_overrides",

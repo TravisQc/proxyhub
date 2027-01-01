@@ -148,24 +148,23 @@ func TestUpdateEndpointConditionsAPI(t *testing.T) {
 	}
 }
 
-// TestApplyConditions_TagLoadFailureDegrades 标签数据读不出时,丢弃 tag 维度、保留其余维度,
-// 而非把订阅打空(降级=宁可多给节点)。关闭 store 强制 ListNodeTags 报错。
-func TestApplyConditions_TagLoadFailureDegrades(t *testing.T) {
+// Unavailable facts must not broaden a configured tag restriction.
+func TestApplyConditions_TagLoadFailureFailsClosed(t *testing.T) {
 	srv, st := newTestServer(t, condPool())
 	st.Close() // 关库:后续 ListNodeTags 必然报错
 
-	// 仅 tag 维度:降级丢弃后条件变空 -> 返回全池
+	// A configured tag remains restrictive when its facts cannot be read.
 	got := srv.applyConditionsResolved(0, condPool(), subfilter.Conditions{Tags: []string{"nf-full"}})
-	if len(got) != 3 {
-		t.Errorf("tag-load failure should degrade to full pool, got %d nodes", len(got))
+	if len(got) != 0 {
+		t.Errorf("tag-load failure broadened the configured restriction to %d nodes", len(got))
 	}
 
-	// tag + region:降级丢弃 tag 后仍按 region 收窄(不是全池,也不是空)
+	// Combining another dimension cannot erase the failed tag restriction.
 	got = srv.applyConditionsResolved(0, condPool(), subfilter.Conditions{
 		Regions: []string{"HK"}, Tags: []string{"nf-full"},
 	})
-	if len(got) != 1 || got[0].Name != "香港A" {
-		t.Errorf("expected region dimension retained after tag drop, got %v", names(got))
+	if len(got) != 0 {
+		t.Errorf("expected failed tag restriction retained, got %v", names(got))
 	}
 }
 

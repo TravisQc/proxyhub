@@ -16,6 +16,9 @@ func (s *Store) ReplaceNodeTags(nodeKey string, tags []string) error {
 
 // ReplaceNodeTagsForUser replaces tags within one tenant's node pool.
 func (s *Store) ReplaceNodeTagsForUser(userID int64, nodeKey string, tags []string) error {
+	if isSharedNodeID(nodeKey) {
+		return s.replaceSharedNodeTags(nodeKey, tags)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin node tags tx: %w", err)
@@ -53,6 +56,9 @@ func (s *Store) ListNodeTags(nodeKeys []string) (map[string][]string, error) {
 
 // ListNodeTagsForUser reads tags only from the requesting tenant.
 func (s *Store) ListNodeTagsForUser(userID int64, nodeKeys []string) (map[string][]string, error) {
+	if hasSharedNodeIDs(nodeKeys) {
+		return s.listMixedNodeTags(userID, nodeKeys)
+	}
 	result := make(map[string][]string)
 	if len(nodeKeys) == 0 {
 		return result, nil
@@ -98,7 +104,13 @@ func (s *Store) RecomputeNodeTags(nodeKey string) error {
 // RecomputeNodeTagsForUser derives and replaces tags for one tenant's node.
 func (s *Store) RecomputeNodeTagsForUser(userID int64, nodeKey string) error {
 	// 1. 检测目标配置:把 node_health 里的展示名(target_name)解析回专用 kind。
-	targets, err := s.GetDetectionTargetsForUser(userID)
+	var targets []detection.Target
+	var err error
+	if isSharedNodeID(nodeKey) {
+		targets, err = s.GetDetectionTargets()
+	} else {
+		targets, err = s.GetDetectionTargetsForUser(userID)
+	}
 	if err != nil {
 		return fmt.Errorf("get detection targets: %w", err)
 	}
