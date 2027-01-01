@@ -12,12 +12,20 @@ func uniqueName(name string, seen map[string]int) string {
 	if name == "" {
 		name = "节点"
 	}
-	count := seen[name]
-	seen[name] = count + 1
-	if count == 0 {
+	next := seen[name]
+	if next == 0 {
+		seen[name] = 1
 		return name
 	}
-	return fmt.Sprintf("%s-%d", name, count+1)
+	for suffix := next + 1; ; suffix++ {
+		candidate := fmt.Sprintf("%s-%d", name, suffix)
+		if _, exists := seen[candidate]; exists {
+			continue
+		}
+		seen[name] = suffix
+		seen[candidate] = 1
+		return candidate
+	}
 }
 
 // clashProxy 将节点转换为 Clash proxy 配置

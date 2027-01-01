@@ -2,6 +2,7 @@ package generator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -222,6 +223,83 @@ rules:
 		if !proxyNames[name] {
 			t.Errorf("group references unknown proxy %q", name)
 		}
+	}
+}
+
+func TestRenderTemplate_NodeNamesAvoidGroupsAndSuffixCollisions(t *testing.T) {
+	tmpl := `
+proxy-groups:
+  - name: US
+    type: select
+    proxies: ['{{nodes:region=HK,SG}}']
+rules:
+  - MATCH,US
+`
+	nodes := []*subscription.Node{
+		{Name: "US", Type: "ss", Server: "a.example.com", Port: 1, Cipher: "aes-256-gcm", Password: "p", Region: "HK"},
+		{Name: "US-2", Type: "ss", Server: "b.example.com", Port: 2, Cipher: "aes-256-gcm", Password: "p", Region: "SG"},
+	}
+
+	data, err := RenderTemplate(tmpl, nodes)
+	if err != nil {
+		t.Fatalf("RenderTemplate() error = %v", err)
+	}
+	doc := parseClash(t, data)
+	if got, want := []string{doc.Proxies[0].Name, doc.Proxies[1].Name}, []string{"US-2", "US-2-2"}; !slices.Equal(got, want) {
+		t.Fatalf("proxy names = %v, want %v", got, want)
+	}
+	if got, want := doc.ProxyGroups[0].Proxies, []string{"US-2", "US-2-2"}; !slices.Equal(got, want) {
+		t.Fatalf("region group proxies = %v, want %v", got, want)
+	}
+}
+
+func TestRenderTemplate_KeepsIncludeAllGroups(t *testing.T) {
+	tmpl := `
+proxy-groups:
+  - name: All Proxies
+    type: select
+    include-all-proxies: true
+  - name: All Providers
+    type: select
+    include-all-providers: true
+  - name: All
+    type: select
+    include-all: true
+rules:
+  - MATCH,All Proxies
+`
+	const providers = `
+proxy-providers:
+  airport:
+    type: inline
+    payload:
+      - {name: provider-node, type: ss, server: provider.example.com, port: 443, cipher: aes-256-gcm, password: p}
+`
+	for _, tc := range []struct {
+		name      string
+		providers string
+		want      []string
+	}{
+		{"with provider", providers, []string{"All Proxies", "All Providers", "All"}},
+		{"without provider", "", []string{"All Proxies", "All"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := RenderTemplate(tmpl+tc.providers, sampleNodes())
+			if err != nil {
+				t.Fatalf("RenderTemplate() error = %v", err)
+			}
+			doc := parseClash(t, data)
+			var names []string
+			for _, group := range doc.ProxyGroups {
+				names = append(names, group.Name)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("proxy groups = %v, want %v", names, tc.want)
+			}
+			if !slices.Equal(doc.Rules, []string{"MATCH,All Proxies"}) {
+				t.Fatalf("rules = %v, want MATCH,All Proxies", doc.Rules)
+			}
+		})
 	}
 }
 

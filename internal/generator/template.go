@@ -61,16 +61,13 @@ func RenderTemplateWithHosts(template string, nodes []*subscription.Node, upstre
 	mergeUpstreamHosts(cfg, upstreamHosts)
 
 	// 生成节点的完整代理配置 + 与之一一对应的（去重后）名称列表。
-	proxies, names, err := buildProxies(nodes)
-	if err != nil {
-		return nil, err
-	}
+	proxies, names, proxyNodes := buildProxies(nodes, proxyGroupNames(cfg))
 	if len(proxies) == 0 {
 		return nil, fmt.Errorf("no convertible nodes")
 	}
 
 	// 按地区分组节点名（供分区占位符使用）
-	nodesByRegion := groupNodesByRegion(nodes, names)
+	nodesByRegion := groupNodesByRegion(proxyNodes, names)
 
 	cfg["proxies"] = proxies
 	if err := expandNodesPlaceholder(cfg, names, nodesByRegion); err != nil {
@@ -107,10 +104,14 @@ func mergeUpstreamHosts(cfg map[string]any, upstream map[string]string) {
 
 // buildProxies 把节点池转换为 Clash proxies 列表，并返回去重后的名称序列。
 // 无法转换的节点被跳过；名称去重后与返回的 proxies 顺序一致。
-func buildProxies(nodes []*subscription.Node) (proxies []map[string]any, names []string, err error) {
+func buildProxies(nodes []*subscription.Node, reservedNames map[string]bool) (proxies []map[string]any, names []string, proxyNodes []*subscription.Node) {
 	proxies = make([]map[string]any, 0, len(nodes))
 	names = make([]string, 0, len(nodes))
-	seen := make(map[string]int)
+	proxyNodes = make([]*subscription.Node, 0, len(nodes))
+	seen := make(map[string]int, len(reservedNames)+len(nodes))
+	for name := range reservedNames {
+		seen[name] = 1
+	}
 
 	for _, node := range nodes {
 		name := uniqueName(node.EffectiveName(), seen)
@@ -121,8 +122,28 @@ func buildProxies(nodes []*subscription.Node) (proxies []map[string]any, names [
 		}
 		proxies = append(proxies, proxy)
 		names = append(names, name)
+		proxyNodes = append(proxyNodes, node)
 	}
-	return proxies, names, nil
+	return proxies, names, proxyNodes
+}
+
+// proxyGroupNames reserves strategy group and built-in proxy names before nodes are named.
+func proxyGroupNames(cfg map[string]any) map[string]bool {
+	reserved := map[string]bool{
+		"DIRECT": true, "REJECT": true, "REJECT-DROP": true,
+		"COMPATIBLE": true, "PASS": true, "PASS-RULE": true, "GLOBAL": true,
+	}
+	groups, _ := cfg["proxy-groups"].([]any)
+	for _, raw := range groups {
+		group, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, ok := group["name"].(string); ok && name != "" {
+			reserved[name] = true
+		}
+	}
+	return reserved
 }
 
 // expandNodesPlaceholder 遍历 proxy-groups，把每个组 proxies 数组里的占位符替换为节点名：
@@ -205,7 +226,7 @@ func expandList(items []any, allNames []string, nodesByRegion map[string][]strin
 	return out
 }
 
-// pruneEmptyGroups 剔除 proxies 为空且无 use(provider) 的策略组,并清理其他组、
+// pruneEmptyGroups 剔除没有代理来源的策略组,并清理其他组、
 // rules 中对已删除组的悬空引用。删除一个组可能使仅引用它的组也变空,故迭代到不动点。
 //
 // rules 中指向已删除组的策略目标字段会被改写为 DIRECT,避免 Clash 因引用不存在的策略而报错。
@@ -216,6 +237,7 @@ func pruneEmptyGroups(cfg map[string]any) {
 	}
 
 	dead := make(map[string]bool)
+	providers, _ := cfg["proxy-providers"].(map[string]any)
 	groups := groupsRaw
 	for {
 		var kept []any
@@ -230,7 +252,7 @@ func pruneEmptyGroups(cfg map[string]any) {
 			if items, ok := group["proxies"].([]any); ok {
 				group["proxies"] = filterDeadRefs(items, dead)
 			}
-			if groupIsEmpty(group) {
+			if groupIsEmpty(group, len(providers) > 0) {
 				if name, ok := group["name"].(string); ok {
 					dead[name] = true
 				}
@@ -251,13 +273,22 @@ func pruneEmptyGroups(cfg map[string]any) {
 	}
 }
 
-// groupIsEmpty 判断策略组是否为 Clash 不接受的空组:proxies 为空且没有非空的 use。
-func groupIsEmpty(group map[string]any) bool {
-	if uses, ok := group["use"].([]any); ok && len(uses) > 0 {
+// groupIsEmpty 判断策略组是否缺少固定条目和动态来源。
+func groupIsEmpty(group map[string]any, hasProviders bool) bool {
+	if items, ok := group["proxies"].([]any); ok && len(items) > 0 {
 		return false
 	}
-	items, ok := group["proxies"].([]any)
-	return !ok || len(items) == 0
+	if include, ok := group["include-all"].(bool); ok && include {
+		return false
+	}
+	if include, ok := group["include-all-proxies"].(bool); ok && include {
+		return false
+	}
+	if include, ok := group["include-all-providers"].(bool); ok && include {
+		return !hasProviders
+	}
+	uses, _ := group["use"].([]any)
+	return len(uses) == 0
 }
 
 // filterDeadRefs 返回去掉指向已删组名后的新列表(不修改入参)。
@@ -309,23 +340,12 @@ func scrubRules(cfg map[string]any, dead map[string]bool) {
 
 // groupNodesByRegion 按地区分组节点名（已去重）
 func groupNodesByRegion(nodes []*subscription.Node, uniqueNames []string) map[string][]string {
-	// 建立名称→节点的映射（基于去重后的名称）
-	nameToNode := make(map[string]*subscription.Node)
-	seen := make(map[string]int)
-	for _, node := range nodes {
-		name := uniqueName(node.EffectiveName(), seen)
-		nameToNode[name] = node
-	}
-
-	// 按地区分组
 	result := make(map[string][]string)
-	for _, name := range uniqueNames {
-		node := nameToNode[name]
-		if node == nil {
-			continue
+	for i, name := range uniqueNames {
+		if i >= len(nodes) {
+			break
 		}
-		region := node.Region
-		result[region] = append(result[region], name)
+		result[nodes[i].Region] = append(result[nodes[i].Region], name)
 	}
 	return result
 }
