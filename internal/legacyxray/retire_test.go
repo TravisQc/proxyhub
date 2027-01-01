@@ -87,7 +87,7 @@ func (p *fakeProcess) Close() error               { return nil }
 func retirementFixture(t *testing.T) (Config, *fakeStore, *fakeProcess, string) {
 	t.Helper()
 	base := t.TempDir()
-	root := filepath.Join(base, "xray")
+	root := filepath.Join(base, "runtime", "xray")
 	config := filepath.Join(root, "7", "xray_config.json")
 	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
 		t.Fatal(err)
@@ -100,7 +100,12 @@ func retirementFixture(t *testing.T) (Config, *fakeStore, *fakeProcess, string) 
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	binary := filepath.Join(base, name)
+	// Unix executables have no suffix, so keep the binary outside the managed
+	// runtime directory whose basename must also remain xray.
+	binary := filepath.Join(base, "bin", name)
+	if err := os.MkdirAll(filepath.Dir(binary), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(binary, []byte("synthetic executable"), 0755); err != nil {
 		t.Fatal(err)
 	}
