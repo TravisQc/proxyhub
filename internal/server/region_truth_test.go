@@ -117,6 +117,7 @@ func TestWritebackRegionAirportNode(t *testing.T) {
 // TestRefreshNamesEgressPriority verifies that refresh names uses exam egress first, GeoIP fallback.
 func TestRefreshNamesEgressPriority(t *testing.T) {
 	srv, st := newTestServer(t, nil)
+	const userID = 1
 	srv.countryLookup = func(ip string) (string, error) {
 		return "US", nil // GeoIP would guess US
 	}
@@ -132,7 +133,7 @@ func TestRefreshNamesEgressPriority(t *testing.T) {
 		RegionCode: "Unknown",
 		Name:       "Test Node",
 	}
-	if err := st.CreateSelfHostedNode(node); err != nil {
+	if err := st.CreateSelfHostedNodeForUser(userID, node); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 
@@ -147,12 +148,16 @@ func TestRefreshNamesEgressPriority(t *testing.T) {
 			},
 		},
 	}
-	if err := st.SaveExamHistory(nodeKey, examReport); err != nil {
+	if err := st.SaveExamHistoryWithJobForUser(userID, nodeKey, examReport, 0); err != nil {
 		t.Fatalf("save exam history: %v", err)
+	}
+	examReport.Egress.IPv4.CountryCode = "CA"
+	if err := st.SaveExamHistoryWithJobForUser(2, nodeKey, examReport, 0); err != nil {
+		t.Fatalf("save another user's exam history: %v", err)
 	}
 
 	// Refresh names should use egress (HK), not GeoIP (US)
-	updated := srv.refreshSelfHostedNodeNames(0, nil)
+	updated := srv.refreshSelfHostedNodeNames(userID, nil)
 
 	if updated != 1 {
 		t.Errorf("expected 1 update, got %d", updated)
@@ -288,4 +293,3 @@ func TestRefreshNamesAirportEgressPriority(t *testing.T) {
 	// Airport node standardization would have applied based on HK region
 	// (actual standardization logic is complex, we just verify it was called)
 }
-

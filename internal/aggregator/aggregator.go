@@ -908,6 +908,7 @@ func (a *Aggregator) checkHealth(ctx context.Context, rl *runLog, allNodes []*su
 		subscription.MergeDetectionState(&previous, n)
 
 		healthRecords = append(healthRecords, store.HealthRecord{
+			UserID:    r.Node.UserID,
 			NodeKey:   r.Node.NodeKey(),
 			Name:      r.Node.Name,
 			Source:    r.Node.Source,

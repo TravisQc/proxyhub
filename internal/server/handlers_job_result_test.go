@@ -109,6 +109,13 @@ func TestHandleGetJobResult_ExamFallback(t *testing.T) {
 	if err := st.SaveExamHistory(nodeKey, sampleExamReportForJob(66)); err != nil {
 		t.Fatalf("save legacy: %v", err)
 	}
+	if err := st.SaveExamHistoryWithJobForUser(2, nodeKey, sampleExamReportForJob(77), 0); err != nil {
+		t.Fatalf("save another user's legacy report: %v", err)
+	}
+	want, err := st.LatestExamHistory(nodeKey)
+	if err != nil || want == nil {
+		t.Fatalf("load own legacy report: %+v, %v", want, err)
+	}
 	if err := srv.st.Jobs().Finish(jobID, jobs.StatusDone); err != nil {
 		t.Fatalf("finish: %v", err)
 	}
@@ -123,6 +130,9 @@ func TestHandleGetJobResult_ExamFallback(t *testing.T) {
 	r := res.Reports[0]
 	if r.NodeKey != nodeKey || !r.Fallback {
 		t.Fatalf("report = (%q, fallback=%v), want (%q, true)", r.NodeKey, r.Fallback, nodeKey)
+	}
+	if r.Entry == nil || r.Entry.ID != want.ID {
+		t.Fatalf("entry = %+v, want own legacy report %d", r.Entry, want.ID)
 	}
 }
 
@@ -278,7 +288,7 @@ func TestOnExamComplete_PersistsJobID(t *testing.T) {
 	// 与 server.go 布线同款表达式:反查 running 行 id 再落历史。
 	srv.onExamComplete(0, nodeKey, sampleExamReportForJob(77), srv.findRunningJobID("exam", nodeKey))
 
-	entry, err := st.ExamHistoryByJob(nodeKey, jobID)
+	entry, err := st.ExamHistoryByJobForUser(0, nodeKey, jobID)
 	if err != nil {
 		t.Fatalf("by job: %v", err)
 	}

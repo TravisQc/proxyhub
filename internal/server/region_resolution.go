@@ -6,12 +6,9 @@ import "github.com/taliove/proxyhub/internal/store"
 // 1. Latest exam egress (ground truth from real exit point)
 // 2. Offline GeoIP lookup (guess based on server IP/hostname)
 // 3. Preserve existing region if both fail
-//
-// This is the single source of truth for region resolution, used by both
-// exam writeback and refresh names operations.
-func (s *Server) resolveNodeRegion(nodeKey string, currentRegion string, node *store.SelfHostedNode) string {
+func (s *Server) resolveNodeRegion(userID int64, nodeKey string, currentRegion string, node *store.SelfHostedNode) string {
 	// Priority 1: Latest exam egress country code (ground truth)
-	if latestExam, err := s.st.LatestExamHistory(nodeKey); err == nil && latestExam != nil {
+	if latestExam, err := s.st.LatestExamHistoryForUser(userID, nodeKey); err == nil && latestExam != nil {
 		if latestExam.Report.Egress != nil &&
 			latestExam.Report.Egress.IPv4 != nil &&
 			latestExam.Report.Egress.IPv4.CountryCode != "" {

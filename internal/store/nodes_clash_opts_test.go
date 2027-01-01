@@ -82,12 +82,12 @@ func TestStore_BackfillsNodeInsecureFromClashOpts(t *testing.T) {
 
 	if err := st.SaveNodePool([]*subscription.Node{
 		{
-			Name: "HTTP-INSECURE", Type: "http", Server: "198.51.100.1", Port: 443, TLS: true, Insecure: false, Source: "clash",
-			ClashOpts: map[string]any{"type": "http", "server": "198.51.100.1", "port": 443, "tls": true, "skip-cert-verify": true},
+			Name: "HTTP-INSECURE", Type: "http", Server: "shared.example.com", Port: 443, TLS: true, Source: "clash", UserID: 1,
+			ClashOpts: map[string]any{"type": "http", "server": "shared.example.com", "port": 443, "tls": true, "skip-cert-verify": true},
 		},
 		{
-			Name: "HTTP-STRICT", Type: "http", Server: "198.51.100.2", Port: 443, TLS: true, Insecure: false, Source: "clash",
-			ClashOpts: map[string]any{"type": "http", "server": "198.51.100.2", "port": 443, "tls": true},
+			Name: "HTTP-STRICT", Type: "http", Server: "shared.example.com", Port: 443, TLS: true, Source: "clash", UserID: 2,
+			ClashOpts: map[string]any{"type": "http", "server": "shared.example.com", "port": 443, "tls": true},
 		},
 	}); err != nil {
 		t.Fatalf("SaveNodePool() error = %v", err)

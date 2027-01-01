@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -13,21 +14,17 @@ func TestIntegration_RetagAllWithManager(t *testing.T) {
 	mgr := NewManager(nil)
 
 	// Track recompute calls
-	var recomputedNodes []string
+	var recomputedNodes []RetagNode
 	mockStore := &mockRetagStore{
-		nodeKeys: []string{"node1", "node2", "node3"},
-		recompute: func(key string) error {
-			recomputedNodes = append(recomputedNodes, key)
+		nodes: []RetagNode{{UserID: 1, NodeKey: "example.com:443"}, {UserID: 2, NodeKey: "example.com:443"}},
+		recompute: func(userID int64, key string) error {
+			recomputedNodes = append(recomputedNodes, RetagNode{UserID: userID, NodeKey: key})
 			return nil
 		},
 	}
 
 	// Register retag_all kind
-	retagKind := &retagAllKind{
-		nodePool:  func() []string { return mockStore.nodeKeys },
-		recompute: mockStore.recompute,
-	}
-	mgr.Register(retagKind)
+	mgr.Register(NewRetagAllKind(mockStore))
 
 	// Open job (simulates scheduler trigger)
 	sub, err := mgr.Open("retag_all", "nightly", nil)
@@ -51,11 +48,11 @@ func TestIntegration_RetagAllWithManager(t *testing.T) {
 	}
 
 	// Verify all nodes were recomputed
-	if len(recomputedNodes) != len(mockStore.nodeKeys) {
-		t.Errorf("recomputed %d nodes, want %d", len(recomputedNodes), len(mockStore.nodeKeys))
+	if !slices.Equal(recomputedNodes, mockStore.nodes) {
+		t.Errorf("recomputed nodes = %v, want %v", recomputedNodes, mockStore.nodes)
 	}
 
-	// Verify events were emitted (start + 3 progress + done = 5)
+	// Verify events were emitted (start + 2 progress + done).
 	if eventCount < 4 {
 		t.Errorf("got %d events, want at least 4", eventCount)
 	}
@@ -67,8 +64,8 @@ func TestIntegration_SchedulerTriggersRetag(t *testing.T) {
 
 	triggerCh := make(chan struct{}, 1)
 	mockStore := &mockRetagStore{
-		nodeKeys: []string{"node1"},
-		recompute: func(key string) error {
+		nodes: []RetagNode{{UserID: 1, NodeKey: "example.com:443"}},
+		recompute: func(int64, string) error {
 			select {
 			case triggerCh <- struct{}{}:
 			default:
@@ -77,11 +74,7 @@ func TestIntegration_SchedulerTriggersRetag(t *testing.T) {
 		},
 	}
 
-	retagKind := &retagAllKind{
-		nodePool:  func() []string { return mockStore.nodeKeys },
-		recompute: mockStore.recompute,
-	}
-	mgr.Register(retagKind)
+	mgr.Register(NewRetagAllKind(mockStore))
 
 	// Create scheduler with test clock
 	clock := &mockClock{now: time.Date(2026, 7, 20, 3, 30, 0, 0, time.Local)}
@@ -113,14 +106,14 @@ func TestIntegration_SchedulerTriggersRetag(t *testing.T) {
 
 // mockRetagStore provides test doubles for retag_all kind.
 type mockRetagStore struct {
-	nodeKeys  []string
-	recompute func(string) error
+	nodes     []RetagNode
+	recompute func(int64, string) error
 }
 
-func (m *mockRetagStore) AllNodeKeys() ([]string, error) {
-	return m.nodeKeys, nil
+func (m *mockRetagStore) ListRetagNodes() ([]RetagNode, error) {
+	return m.nodes, nil
 }
 
-func (m *mockRetagStore) RecomputeNodeTags(key string) error {
-	return m.recompute(key)
+func (m *mockRetagStore) RecomputeNodeTagsForUser(userID int64, key string) error {
+	return m.recompute(userID, key)
 }

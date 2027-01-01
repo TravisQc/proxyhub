@@ -13,13 +13,17 @@ import (
 
 // seedFullExam 落一条完整体检历史(无来源标记 = 完整体检口径)。
 func seedFullExam(t *testing.T, st *store.Store, nodeKey string, score int) {
+	seedFullExamForUser(t, st, 0, nodeKey, score)
+}
+
+func seedFullExamForUser(t *testing.T, st *store.Store, userID int64, nodeKey string, score int) {
 	t.Helper()
 	report := detection.ExamReport{
 		Stability:   &detection.StabilityMetrics{Total: 30, Succeeded: 30, Score: score},
 		RegionSpeed: &detection.RegionSpeedMetrics{Regions: []detection.RegionResult{{Code: "baseline", DownMbps: 80}}},
 		Egress:      &detection.EgressMetrics{IPv4: &detection.EgressIPv4{IP: "203.0.113.9", CountryCode: "US", Hosting: true}},
 	}
-	if err := st.SaveExamHistory(nodeKey, report); err != nil {
+	if err := st.SaveExamHistoryWithJobForUser(userID, nodeKey, report, 0); err != nil {
 		t.Fatalf("seed full exam: %v", err)
 	}
 }

@@ -87,7 +87,7 @@ func TestExamHistoryByJob(t *testing.T) {
 		t.Fatalf("save other node: %v", err)
 	}
 
-	entry, err := st.ExamHistoryByJob(nodeKey, 7)
+	entry, err := st.ExamHistoryByJobForUser(0, nodeKey, 7)
 	if err != nil {
 		t.Fatalf("by job: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestExamHistoryByJob(t *testing.T) {
 			entry.JobID, entry.Report.Stability.Score)
 	}
 
-	miss, err := st.ExamHistoryByJob(nodeKey, 999)
+	miss, err := st.ExamHistoryByJobForUser(0, nodeKey, 999)
 	if err != nil {
 		t.Fatalf("by job miss: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestLatestExamHistoryInWindow(t *testing.T) {
 
 	start := base.Add(-time.Minute)
 	end := base.Add(time.Minute)
-	entry, err := st.LatestExamHistoryInWindow(nodeKey, start, end)
+	entry, err := st.LatestExamHistoryInWindowForUser(0, nodeKey, start, end)
 	if err != nil {
 		t.Fatalf("in window: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestLatestExamHistoryInWindow(t *testing.T) {
 	}
 
 	// 窗口内无旧数据:起点推到所有旧数据之后。
-	miss, err := st.LatestExamHistoryInWindow(nodeKey, base.Add(2*time.Minute), base.Add(3*time.Minute))
+	miss, err := st.LatestExamHistoryInWindowForUser(0, nodeKey, base.Add(2*time.Minute), base.Add(3*time.Minute))
 	if err != nil {
 		t.Fatalf("window miss: %v", err)
 	}

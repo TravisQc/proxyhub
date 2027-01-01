@@ -179,7 +179,7 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 持久化到 node_health（统一测试路径）
-	if err := s.st.SaveTestResult(node.NodeKey(), node.Name, node.Source, result); err != nil {
+	if err := s.st.SaveTestResultForUser(effUID, node.NodeKey(), node.Name, node.Source, result); err != nil {
 		s.logger.Warn("save test result failed", "error", err)
 		// 不阻断响应，测试结果仍返回
 	}
@@ -291,7 +291,7 @@ func (s *Server) handleTestNodeStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 持久化(SaveTestResult + UpdateNodeTestResult,与现有 handleTestNode 一致)
-	if err := s.st.SaveTestResult(node.NodeKey(), node.Name, node.Source, result); err != nil {
+	if err := s.st.SaveTestResultForUser(effUID, node.NodeKey(), node.Name, node.Source, result); err != nil {
 		s.logger.Warn("save test result failed", "error", err)
 	}
 	s.nodes.UpdateNodeTestResultForUser(effUID, node.NodeKey(), "bandwidth", result.Available, result.Latency, result.DownMbps, result.UpMbps, "", "")

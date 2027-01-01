@@ -130,44 +130,51 @@ func TestNodePool_SaveEmptyClears(t *testing.T) {
 	}
 }
 
-func TestStore_AllNodeKeys(t *testing.T) {
+func TestStore_ListRetagNodes(t *testing.T) {
 	st := newTestStore(t)
 
-	// Empty pool returns empty slice
-	keys, err := st.AllNodeKeys()
-	if err != nil {
-		t.Fatalf("AllNodeKeys() on empty error = %v", err)
-	}
-	if len(keys) != 0 {
-		t.Errorf("AllNodeKeys() on empty = %d keys, want 0", len(keys))
+	nodes, err := st.ListRetagNodes()
+	if err != nil || len(nodes) != 0 {
+		t.Fatalf("ListRetagNodes() on empty = %v, %v", nodes, err)
 	}
 
-	// Save pool and retrieve keys
-	pool := poolSample()
-	if err := st.SaveNodePool(pool); err != nil {
-		t.Fatalf("SaveNodePool() error = %v", err)
+	if _, err := st.db.Exec(`
+		DROP INDEX idx_nodes_user_node_key;
+		CREATE UNIQUE INDEX idx_nodes_node_key ON nodes(node_key);
+		INSERT INTO nodes (user_id, node_key, name, type, server, port)
+		VALUES (1, 'shared.example.com:443', 'first', 'ss', 'shared.example.com', 443)
+	`); err != nil {
+		t.Fatalf("seed legacy pool: %v", err)
+	}
+	if err := st.migrate(); err != nil {
+		t.Fatalf("migrate legacy pool: %v", err)
+	}
+	if got := loadTenantNode(t, st, 1, "shared.example.com:443"); got.Name != "first" {
+		t.Fatalf("migrated node name = %q, want first", got.Name)
 	}
 
-	keys, err = st.AllNodeKeys()
-	if err != nil {
-		t.Fatalf("AllNodeKeys() error = %v", err)
-	}
-	if len(keys) != len(pool) {
-		t.Fatalf("AllNodeKeys() len = %d, want %d", len(keys), len(pool))
-	}
-
-	// Verify keys match NodeKey() computation
-	for i, n := range pool {
-		expected := n.NodeKey()
-		found := false
-		for _, k := range keys {
-			if k == expected {
-				found = true
-				break
-			}
+	node := &subscription.Node{Name: "shared", Type: "ss", Server: "shared.example.com", Port: 443}
+	for _, userID := range []int64{1, 2} {
+		copy := *node
+		copy.UserID = userID
+		if err := st.SaveNodePoolForUser(userID, []*subscription.Node{&copy}); err != nil {
+			t.Fatalf("SaveNodePoolForUser(%d): %v", userID, err)
 		}
-		if !found {
-			t.Errorf("pool[%d] key %q not found in AllNodeKeys()", i, expected)
+	}
+	if err := st.migrate(); err != nil {
+		t.Fatalf("repeat migration: %v", err)
+	}
+
+	nodes, err = st.ListRetagNodes()
+	if err != nil {
+		t.Fatalf("ListRetagNodes(): %v", err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("ListRetagNodes() = %v, want a node for each user", nodes)
+	}
+	for i, ref := range nodes {
+		if ref.UserID != int64(i+1) || ref.NodeKey != node.NodeKey() {
+			t.Errorf("node[%d] = %+v, want user %d and key %q", i, ref, i+1, node.NodeKey())
 		}
 	}
 }

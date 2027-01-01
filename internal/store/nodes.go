@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
@@ -14,7 +15,7 @@ import (
 // 保留一段时间(期间复活可 carry-forward 检测状态),超期才物理删除,防止无限累积。
 const StaleRetentionDays = 7
 
-// SaveNodePool 以 NodeKey 为唯一 ID 进行 upsert，保留检测状态并标记消失节点为 stale。
+// SaveNodePool 按属主和 NodeKey 进行 upsert，保留检测状态并标记消失节点为 stale。
 // 相比旧版（DELETE + 全量 INSERT），upsert 修复了刷新抹掉真实检测结果的 bug。
 // 传入空池则将所有机场节点标记为 stale（自建节点不受影响，由聚合注入保证在场）。
 // userID>0 时只操作该用户分片(stale 标记/删除均限定 user_id,跨用户互不影响,ticket 07);
@@ -135,7 +136,7 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			detection_kind, detection_fail_reason, detection_fail_detail, user_id,
 			flow, reality_public_key, reality_short_id, client_fingerprint, grpc_authority, clash_opts, insecure
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(node_key) DO UPDATE SET
+		ON CONFLICT(user_id, node_key) DO UPDATE SET
 			name = excluded.name,
 			type = excluded.type,
 			server = excluded.server,
@@ -164,7 +165,6 @@ func upsertPoolNodes(tx *sql.Tx, nodes []*subscription.Node) error {
 			detection_kind = excluded.detection_kind,
 			detection_fail_reason = excluded.detection_fail_reason,
 			detection_fail_detail = excluded.detection_fail_detail,
-			user_id = excluded.user_id,
 			flow = excluded.flow,
 			reality_public_key = excluded.reality_public_key,
 			reality_short_id = excluded.reality_short_id,
@@ -307,23 +307,23 @@ func purgeExpiredStaleNodesForSource(tx *sql.Tx, now time.Time, userID int64, so
 func purgeExpiredStaleNodesScoped(tx *sql.Tx, now time.Time, scope string, scopeArgs []any) error {
 	cutoff := now.AddDate(0, 0, -StaleRetentionDays)
 
-	rows, err := tx.Query(`SELECT node_key, last_seen FROM nodes WHERE stale = 1`+scope, scopeArgs...)
+	rows, err := tx.Query(`SELECT id, last_seen FROM nodes WHERE stale = 1`+scope, scopeArgs...)
 	if err != nil {
 		return fmt.Errorf("query stale nodes: %w", err)
 	}
 	defer rows.Close()
 
-	var expired []string
+	var expired []any
 	for rows.Next() {
-		var key string
+		var id int64
 		var lastSeen *string
-		if err := rows.Scan(&key, &lastSeen); err != nil {
+		if err := rows.Scan(&id, &lastSeen); err != nil {
 			return fmt.Errorf("scan stale node: %w", err)
 		}
 		ts := parseTimeOrZero(lastSeen)
 		// 解析失败/无 last_seen 的保守保留(不误删)
 		if !ts.IsZero() && ts.Before(cutoff) {
-			expired = append(expired, key)
+			expired = append(expired, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -334,13 +334,7 @@ func purgeExpiredStaleNodesScoped(tx *sql.Tx, now time.Time, scope string, scope
 	}
 
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(expired)), ",")
-	delArgs := make([]any, len(expired))
-	for i, k := range expired {
-		delArgs[i] = k
-	}
-	delQuery := `DELETE FROM nodes WHERE node_key IN (` + placeholders + `)` + scope
-	delArgs = append(delArgs, scopeArgs...)
-	if _, err := tx.Exec(delQuery, delArgs...); err != nil {
+	if _, err := tx.Exec(`DELETE FROM nodes WHERE id IN (`+placeholders+`)`, expired...); err != nil {
 		return fmt.Errorf("delete expired stale nodes: %w", err)
 	}
 	return nil
@@ -353,32 +347,24 @@ func purgeExpiredStaleNodesScoped(tx *sql.Tx, now time.Time, scope string, scope
 // 可用性/延迟/检测时间/判定来源/失败原因。只动检测列,身份列一概不碰(节点身份
 // 可能已被刷新改写,此处不越权)。行不存在(节点从未入过库)静默跳过——内存池
 // 仍是事实源,下轮刷新落库。
-// userID 谓词(issue #131):nodes.user_id 是 last-writer-wins 归属列,单行可能
-// 归其他租户所有;userID>0 时带 `AND user_id = ?`,行不属本人与「行不存在」同语义
-// 静默跳过(不报错、不写),内存池写回不受影响。userID=0 是内部跨分片回退路径
-// (机场测试探测等,单管理员等价旧行为),不带谓词。
+// userID=0 时按命中的内存节点属主写回，保持快照和内存池一致。
 func (s *Store) UpdateNodeDetectionResult(userID int64, n *subscription.Node, mode string) error {
+	if userID == 0 {
+		userID = n.UserID
+	}
 	if mode == "bandwidth" {
-		query := `UPDATE nodes SET bandwidth_down = ?, bandwidth_up = ?, bandwidth_check = ? WHERE node_key = ?`
-		args := []any{n.BandwidthDownMbps, n.BandwidthUpMbps, timeOrNull(n.BandwidthCheck), n.NodeKey()}
-		if userID > 0 {
-			query += ` AND user_id = ?`
-			args = append(args, userID)
-		}
-		if _, err := s.db.Exec(query, args...); err != nil {
+		if _, err := s.db.Exec(`UPDATE nodes SET bandwidth_down = ?, bandwidth_up = ?, bandwidth_check = ?
+			WHERE user_id = ? AND node_key = ?`,
+			n.BandwidthDownMbps, n.BandwidthUpMbps, timeOrNull(n.BandwidthCheck), userID, n.NodeKey()); err != nil {
 			return fmt.Errorf("persist bandwidth result %s: %w", n.NodeKey(), err)
 		}
 		return nil
 	}
 	query := `UPDATE nodes SET available = ?, latency_ms = ?, detection_last_check = ?,
 		detection_kind = ?, detection_fail_reason = ?, detection_fail_detail = ?
-		WHERE node_key = ?`
+		WHERE user_id = ? AND node_key = ?`
 	args := []any{boolToInt(n.Available), n.Latency, timeOrNull(n.DetectionLastCheck),
-		n.DetectionKind, n.DetectionFailReason, n.DetectionFailDetail, n.NodeKey()}
-	if userID > 0 {
-		query += ` AND user_id = ?`
-		args = append(args, userID)
-	}
+		n.DetectionKind, n.DetectionFailReason, n.DetectionFailDetail, userID, n.NodeKey()}
 	if _, err := s.db.Exec(query, args...); err != nil {
 		return fmt.Errorf("persist detection result %s: %w", n.NodeKey(), err)
 	}
@@ -426,31 +412,31 @@ func pruneStaleNodeTagsForSource(tx *sql.Tx, userID int64, source string) error 
 }
 
 func pruneStaleNodeTagsScoped(tx *sql.Tx, scope string, args []any) error {
-	query := `DELETE FROM node_tags WHERE node_key IN (SELECT node_key FROM nodes WHERE stale = 1` + scope + `)`
+	query := `DELETE FROM node_tags WHERE (user_id, node_key) IN (
+		SELECT user_id, node_key FROM nodes WHERE stale = 1` + scope + `)`
 	if _, err := tx.Exec(query, args...); err != nil {
 		return fmt.Errorf("prune stale node tags: %w", err)
 	}
 	return nil
 }
 
-// AllNodeKeys returns all node_key values in the pool (including stale nodes).
-// Used by batch operations that need to iterate over all nodes.
-func (s *Store) AllNodeKeys() ([]string, error) {
-	rows, err := s.db.Query(`SELECT node_key FROM nodes ORDER BY position`)
+// ListRetagNodes lists all node identities, including stale nodes, for nightly retagging.
+func (s *Store) ListRetagNodes() ([]jobs.RetagNode, error) {
+	rows, err := s.db.Query(`SELECT user_id, node_key FROM nodes ORDER BY position, user_id, node_key`)
 	if err != nil {
 		return nil, fmt.Errorf("query node keys: %w", err)
 	}
 	defer rows.Close()
 
-	var keys []string
+	var nodes []jobs.RetagNode
 	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, fmt.Errorf("scan node key: %w", err)
+		var node jobs.RetagNode
+		if err := rows.Scan(&node.UserID, &node.NodeKey); err != nil {
+			return nil, fmt.Errorf("scan retag node: %w", err)
 		}
-		keys = append(keys, key)
+		nodes = append(nodes, node)
 	}
-	return keys, rows.Err()
+	return nodes, rows.Err()
 }
 
 const nodePoolSelect = `SELECT node_key, name, type, server, port, uuid, password, alter_id, cipher, network, tls,

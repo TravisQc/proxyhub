@@ -70,6 +70,11 @@ type DetectionResultView struct {
 // 返回 map[nodeKey][]DetectionResultView,每个节点一组(每个 target 最新一条)。
 // 只返回真实检测目标(target_name != 'connectivity' 的 TCP 快检记录一并返回,由调用方决定是否展示)。
 func (s *Store) GetLatestDetectionResults(nodeKeys []string) (map[string][]DetectionResultView, error) {
+	return s.GetLatestDetectionResultsForUser(0, nodeKeys)
+}
+
+// GetLatestDetectionResultsForUser queries only one tenant's detection history.
+func (s *Store) GetLatestDetectionResultsForUser(userID int64, nodeKeys []string) (map[string][]DetectionResultView, error) {
 	result := make(map[string][]DetectionResultView)
 	if len(nodeKeys) == 0 {
 		return result, nil
@@ -90,16 +95,20 @@ func (s *Store) GetLatestDetectionResults(nodeKeys []string) (map[string][]Detec
 		INNER JOIN (
 			SELECT node_key, target_name, MAX(checked_at) AS max_checked
 			FROM node_health
-			WHERE node_key IN (%s)
+			WHERE user_id = ? AND node_key IN (%s)
 			GROUP BY node_key, target_name
 		) latest
 		ON nh.node_key = latest.node_key
 		AND nh.target_name = latest.target_name
 		AND nh.checked_at = latest.max_checked
+		AND nh.user_id = ?
 		ORDER BY nh.node_key, nh.target_name
 	`, joinPlaceholders(placeholders))
-
-	rows, err := s.db.Query(query, args...)
+	queryArgs := make([]any, 0, len(args)+2)
+	queryArgs = append(queryArgs, userID)
+	queryArgs = append(queryArgs, args...)
+	queryArgs = append(queryArgs, userID)
+	rows, err := s.db.Query(query, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query latest detection results: %w", err)
 	}
@@ -141,6 +150,11 @@ func joinPlaceholders(placeholders []string) string {
 
 // SaveDetectionResults 批量保存检测结果到 node_health 表
 func (s *Store) SaveDetectionResults(results []detection.Result, nodeName, nodeSource string) error {
+	return s.SaveDetectionResultsForUser(0, results, nodeName, nodeSource)
+}
+
+// SaveDetectionResultsForUser stores detection results in the node owner's tenant.
+func (s *Store) SaveDetectionResultsForUser(userID int64, results []detection.Result, nodeName, nodeSource string) error {
 	if len(results) == 0 {
 		return nil
 	}
@@ -152,8 +166,8 @@ func (s *Store) SaveDetectionResults(results []detection.Result, nodeName, nodeS
 	defer tx.Rollback()
 
 	stmt, err := tx.Prepare(`
-		INSERT INTO node_health (node_key, name, source, target_name, available, latency_ms, checked_at, error, down_mbps, up_mbps, level, region)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO node_health (node_key, name, source, target_name, available, latency_ms, checked_at, error, down_mbps, up_mbps, level, region, user_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare statement: %w", err)
@@ -179,6 +193,7 @@ func (s *Store) SaveDetectionResults(results []detection.Result, nodeName, nodeS
 			0.0,      // up_mbps
 			r.Level,  // 专用解锁级别(generic/error 为空)
 			r.Region, // 命中区域国家码(generic/error 为空)
+			userID,
 		)
 		if err != nil {
 			return fmt.Errorf("insert detection result: %w", err)
@@ -194,6 +209,11 @@ func (s *Store) SaveDetectionResults(results []detection.Result, nodeName, nodeS
 
 // SaveTestResult 保存单节点测试结果（quick/real/bandwidth）到 node_health 表
 func (s *Store) SaveTestResult(nodeKey, nodeName, nodeSource string, result detection.TestResult) error {
+	return s.SaveTestResultForUser(0, nodeKey, nodeName, nodeSource, result)
+}
+
+// SaveTestResultForUser stores a single-node result in the node owner's tenant.
+func (s *Store) SaveTestResultForUser(userID int64, nodeKey, nodeName, nodeSource string, result detection.TestResult) error {
 	available := 0
 	if result.Available {
 		available = 1
@@ -206,9 +226,9 @@ func (s *Store) SaveTestResult(nodeKey, nodeName, nodeSource string, result dete
 	}
 
 	_, err := s.db.Exec(`
-		INSERT INTO node_health (node_key, name, source, target_name, available, latency_ms, checked_at, error, down_mbps, up_mbps)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, nodeKey, nodeName, nodeSource, targetName, available, result.Latency, time.Now(), result.Error, result.DownMbps, result.UpMbps)
+		INSERT INTO node_health (node_key, name, source, target_name, available, latency_ms, checked_at, error, down_mbps, up_mbps, user_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, nodeKey, nodeName, nodeSource, targetName, available, result.Latency, time.Now(), result.Error, result.DownMbps, result.UpMbps, userID)
 
 	return err
 }

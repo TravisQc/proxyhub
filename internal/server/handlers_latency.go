@@ -99,7 +99,7 @@ func (s *Server) runNodeLatencyTest(ctx context.Context, node *subscription.Node
 // onBatchLatencyComplete 批量延迟测试单节点收口回调:持久化 node_health + 写回内存池与 nodes 表。
 func (s *Server) onBatchLatencyComplete(userID int64, node *subscription.Node, result detection.TestResult) {
 	if s.st != nil {
-		if err := s.st.SaveTestResult(node.NodeKey(), node.Name, node.Source, result); err != nil {
+		if err := s.st.SaveTestResultForUser(userID, node.NodeKey(), node.Name, node.Source, result); err != nil {
 			s.logger.Warn("save batch latency result failed", "node", node.NodeKey(), "error", err)
 		}
 	}

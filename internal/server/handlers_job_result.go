@@ -150,7 +150,7 @@ func (s *Server) handleGetJobResult(w http.ResponseWriter, r *http.Request) {
 // (任务结果关联后的新数据);无则回退任务时间窗 [created_at, updated_at] 内最新
 // 一条旧数据并标记 Fallback;窗口内亦无记录返回 nil(如任务被中断)。
 func (s *Server) examReportForJob(rec *jobs.Record, nodeKey string) (*ExamJobReport, error) {
-	entry, err := s.st.ExamHistoryByJob(nodeKey, rec.ID)
+	entry, err := s.st.ExamHistoryByJobForUser(rec.UserID, nodeKey, rec.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +158,7 @@ func (s *Server) examReportForJob(rec *jobs.Record, nodeKey string) (*ExamJobRep
 		return &ExamJobReport{NodeKey: nodeKey, Entry: entry}, nil
 	}
 
-	legacy, err := s.st.LatestExamHistoryInWindow(nodeKey, rec.CreatedAt, rec.UpdatedAt)
+	legacy, err := s.st.LatestExamHistoryInWindowForUser(rec.UserID, nodeKey, rec.CreatedAt, rec.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}

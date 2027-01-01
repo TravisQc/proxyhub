@@ -25,19 +25,19 @@ func (s *Server) applyConditions(nodes []*subscription.Node, ep *store.Endpoint)
 			"endpoint", ep.ID, "error", err)
 		return nodes
 	}
-	return s.applyConditionsResolved(nodes, cond)
+	return s.applyConditionsResolved(ep.UserID, nodes, cond)
 }
 
 // applyConditionsResolved 用已解析的条件过滤节点池。tag 维度按需拉取 node_tags;
 // 拉取失败时丢弃 tag 维度(保留机场/地区/关键词维度),而非把订阅打空。
-func (s *Server) applyConditionsResolved(nodes []*subscription.Node, cond subfilter.Conditions) []*subscription.Node {
+func (s *Server) applyConditionsResolved(userID int64, nodes []*subscription.Node, cond subfilter.Conditions) []*subscription.Node {
 	if cond.IsEmpty() {
 		return nodes
 	}
 	if !cond.NeedsTags() {
 		return subfilter.Filter(nodes, nil, cond)
 	}
-	tagsByKey, ok := s.collectNodeTags(nodes)
+	tagsByKey, ok := s.collectNodeTags(userID, nodes)
 	if !ok {
 		// 标签数据读不出:丢弃 tag 维度,用其余维度过滤(降级=宁可多给节点)。
 		// 构造新条件而非原地改,保持不可变。
@@ -47,9 +47,9 @@ func (s *Server) applyConditionsResolved(nodes []*subscription.Node, cond subfil
 	return subfilter.Filter(nodes, tagsByKey, cond)
 }
 
-// collectNodeTags 批量拉取节点池的自动标签(NodeKey -> tags)。分块调用 ListNodeTags,
+// collectNodeTags 批量拉取指定属主节点池的自动标签(NodeKey -> tags)。
 // 规避 SQLite 变量数上限。任一分块失败返回 ok=false,交由调用方降级。
-func (s *Server) collectNodeTags(nodes []*subscription.Node) (map[string][]string, bool) {
+func (s *Server) collectNodeTags(userID int64, nodes []*subscription.Node) (map[string][]string, bool) {
 	keys := make([]string, 0, len(nodes))
 	for _, n := range nodes {
 		keys = append(keys, n.NodeKey())
@@ -61,7 +61,7 @@ func (s *Server) collectNodeTags(nodes []*subscription.Node) (map[string][]strin
 		if end > len(keys) {
 			end = len(keys)
 		}
-		part, err := s.st.ListNodeTags(keys[i:end])
+		part, err := s.st.ListNodeTagsForUser(userID, keys[i:end])
 		if err != nil {
 			s.logger.Warn("list node tags for conditions failed, dropping tag filter", "error", err)
 			return nil, false
@@ -134,7 +134,7 @@ func (s *Server) handlePreviewConditions(w http.ResponseWriter, r *http.Request)
 	// 宕机免疫(issue #101)与实发同口径:免疫死节点在预览中也可见/可命中。
 	// 逐级计数(issue #35):池被过滤链清空时,调用方能定位是哪一道清零。
 	filtered, stages := s.filteredNodesForDeliveryWithStats(s.nodes.NodesForUser(effUID), effUID, nil, s.monitorImmuneKeys(effUID))
-	matched := s.applyConditionsResolved(filtered, cond)
+	matched := s.applyConditionsResolved(effUID, filtered, cond)
 
 	// 取前 20 个命中节点的明细(多于 20 时截断,避免返回体过大;count 保留真实命中数)
 	const previewLimit = 20
@@ -144,7 +144,7 @@ func (s *Server) handlePreviewConditions(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 拉取节点标签用于明细展示(拉取失败时标签字段留空,不影响其余字段)
-	nodeTags, _ := s.collectNodeTags(detailNodes)
+	nodeTags, _ := s.collectNodeTags(effUID, detailNodes)
 
 	// 组装明细(预览不需要 blocked/unlockResults/稳定性分,传 nil)
 	nodeDetails := toNodeViews(detailNodes, nil, nil, nodeTags, nil)
@@ -156,4 +156,3 @@ func (s *Server) handlePreviewConditions(w http.ResponseWriter, r *http.Request)
 		"stages": stages,
 	})
 }
-

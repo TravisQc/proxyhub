@@ -11,32 +11,30 @@ import (
 // It iterates through the node pool and calls recompute for each node,
 // persisting progress after each node for resumability.
 type retagAllKind struct {
-	nodePool  func() []string
-	recompute func(nodeKey string) error
+	nodePool  func() ([]RetagNode, error)
+	recompute func(userID int64, nodeKey string) error
+}
+
+// RetagNode identifies a node within its owner's pool.
+type RetagNode struct {
+	UserID  int64
+	NodeKey string
 }
 
 // NewRetagAllKind creates a retag_all kind that recomputes tags for all nodes.
-// nodePool returns the current list of node keys.
-// recompute executes tag recomputation for a single node.
 func NewRetagAllKind(store interface {
-	AllNodeKeys() ([]string, error)
-	RecomputeNodeTags(nodeKey string) error
+	ListRetagNodes() ([]RetagNode, error)
+	RecomputeNodeTagsForUser(userID int64, nodeKey string) error
 }) Kind {
 	if store == nil {
 		return &retagAllKind{
-			nodePool:  func() []string { return nil },
-			recompute: func(string) error { return nil },
+			nodePool:  func() ([]RetagNode, error) { return nil, nil },
+			recompute: func(int64, string) error { return nil },
 		}
 	}
 	return &retagAllKind{
-		nodePool: func() []string {
-			keys, err := store.AllNodeKeys()
-			if err != nil {
-				return nil
-			}
-			return keys
-		},
-		recompute: store.RecomputeNodeTags,
+		nodePool:  store.ListRetagNodes,
+		recompute: store.RecomputeNodeTagsForUser,
 	}
 }
 
@@ -58,7 +56,10 @@ func (k *retagAllKind) Run(
 	emit func(json.RawMessage),
 	progress func(cursor string),
 ) error {
-	pool := k.nodePool()
+	pool, err := k.nodePool()
+	if err != nil {
+		return err
+	}
 	total := len(pool)
 
 	// Parse cursor to determine starting position
@@ -90,12 +91,12 @@ func (k *retagAllKind) Run(
 		default:
 		}
 
-		nodeKey := pool[i]
-		if err := k.recompute(nodeKey); err != nil {
+		node := pool[i]
+		if err := k.recompute(node.UserID, node.NodeKey); err != nil {
 			// Continue on error, emit error event
 			errEvent := map[string]interface{}{
 				"phase":    "error",
-				"nodeKey":  nodeKey,
+				"nodeKey":  node.NodeKey,
 				"error":    err.Error(),
 				"progress": i + 1,
 				"total":    total,
@@ -112,7 +113,7 @@ func (k *retagAllKind) Run(
 		// Emit progress event
 		progressEvent := map[string]interface{}{
 			"phase":     "progress",
-			"nodeKey":   nodeKey,
+			"nodeKey":   node.NodeKey,
 			"processed": i + 1,
 			"total":     total,
 		}

@@ -6,6 +6,7 @@ import (
 
 // HealthRecord 一次节点健康检查记录
 type HealthRecord struct {
+	UserID    int64
 	NodeKey   string
 	Name      string
 	Source    string
@@ -26,14 +27,14 @@ func (s *Store) RecordHealth(records []HealthRecord) error {
 	defer tx.Rollback()
 
 	stmt, err := tx.Prepare(
-		`INSERT INTO node_health (node_key, name, source, available, latency_ms) VALUES (?, ?, ?, ?, ?)`)
+		`INSERT INTO node_health (node_key, name, source, available, latency_ms, user_id) VALUES (?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare: %w", err)
 	}
 	defer stmt.Close()
 
 	for _, rec := range records {
-		if _, err := stmt.Exec(rec.NodeKey, rec.Name, rec.Source, boolToInt(rec.Available), rec.LatencyMS); err != nil {
+		if _, err := stmt.Exec(rec.NodeKey, rec.Name, rec.Source, boolToInt(rec.Available), rec.LatencyMS, rec.UserID); err != nil {
 			return fmt.Errorf("insert health: %w", err)
 		}
 	}

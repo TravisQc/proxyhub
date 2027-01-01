@@ -113,7 +113,7 @@ func (s *Server) refreshSelfHostedNodeNames(userID int64, targetKeys map[string]
 		// Re-run region resolution with priority: egress > GeoIP > preserve
 		oldRegion := n.RegionCode
 		oldName := n.Name
-		n.RegionCode = s.resolveNodeRegion(nodeKey, n.RegionCode, n)
+		n.RegionCode = s.resolveNodeRegion(userID, nodeKey, n.RegionCode, n)
 
 		// Apply region-based naming: if region is known, always rename to standard format
 		if n.RegionCode != "" && n.RegionCode != "Unknown" {

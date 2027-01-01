@@ -89,6 +89,25 @@ func TestListNodeTags_MultiKey(t *testing.T) {
 	}
 }
 
+func TestNodeTagsAreIsolatedByUser(t *testing.T) {
+	st := newTestStore(t)
+	key := "shared.example.com:443"
+	for userID, tag := range map[int64]string{11: "nf-full", 22: "fast"} {
+		if err := st.ReplaceNodeTagsForUser(userID, key, []string{tag}); err != nil {
+			t.Fatalf("replace tags for user %d: %v", userID, err)
+		}
+	}
+	for userID, want := range map[int64]string{11: "nf-full", 22: "fast"} {
+		got, err := st.ListNodeTagsForUser(userID, []string{key})
+		if err != nil {
+			t.Fatalf("list tags for user %d: %v", userID, err)
+		}
+		if tags := got[key]; !reflect.DeepEqual(tags, []string{want}) {
+			t.Errorf("user %d tags = %v, want [%s]", userID, tags, want)
+		}
+	}
+}
+
 // TestRecomputeNodeTags_FromDetectionAndExam 编排读取:解锁判定 + 体检报告 -> 派生 -> 落库。
 func TestRecomputeNodeTags_FromDetectionAndExam(t *testing.T) {
 	st := newTestStore(t)

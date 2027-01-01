@@ -69,13 +69,18 @@ func (s *Store) LatestCompleteExamHistoryForUser(userID int64, nodeKey string) (
 // 语义同 LatestExamScores,但每节点的"最近一条"在完整体检口径集合内取:
 // stability_check 报告的新鲜分不抢占节点列表 stability_score。
 func (s *Store) LatestCompleteExamScores(nodeKeys []string) (map[string]int, error) {
+	return s.LatestCompleteExamScoresForUser(0, nodeKeys)
+}
+
+// LatestCompleteExamScoresForUser limits score lookup to the tenant's reports.
+func (s *Store) LatestCompleteExamScoresForUser(userID int64, nodeKeys []string) (map[string]int, error) {
 	result := make(map[string]int)
 	if len(nodeKeys) == 0 {
 		return result, nil
 	}
 
 	placeholders := make([]string, len(nodeKeys))
-	args := make([]any, 0, len(nodeKeys)+2)
+	args := make([]any, 0, len(nodeKeys)+4)
 	for i, k := range nodeKeys {
 		placeholders[i] = "?"
 		args = append(args, k)
@@ -87,10 +92,12 @@ func (s *Store) LatestCompleteExamScores(nodeKeys []string) (map[string]int, err
 		SELECT node_key, report_json FROM exam_history
 		WHERE id IN (
 			SELECT MAX(id) FROM exam_history
-			WHERE node_key IN (%s) AND %s
+			WHERE user_id = ? AND node_key IN (%s) AND %s
 			GROUP BY node_key
-		)`, in, completeExamFilter)
+		) AND user_id = ?`, in, completeExamFilter)
+	args = append([]any{userID}, args...)
 	args = append(args, detection.ExamSourceStabilityCheck)
+	args = append(args, userID)
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -120,13 +127,18 @@ func (s *Store) LatestCompleteExamScores(nodeKeys []string) (map[string]int, err
 // LatestCompleteExamReports 批量取多个节点最近完整体检口径记录,返回 map[nodeKey]entry。
 // 语义同 LatestExamReports,但"最近一条"在完整体检口径集合内取(总分聚合消费方)。
 func (s *Store) LatestCompleteExamReports(nodeKeys []string) (map[string]ExamHistoryEntry, error) {
+	return s.LatestCompleteExamReportsForUser(0, nodeKeys)
+}
+
+// LatestCompleteExamReportsForUser limits report lookup to the tenant's records.
+func (s *Store) LatestCompleteExamReportsForUser(userID int64, nodeKeys []string) (map[string]ExamHistoryEntry, error) {
 	result := make(map[string]ExamHistoryEntry)
 	if len(nodeKeys) == 0 {
 		return result, nil
 	}
 
 	placeholders := make([]string, len(nodeKeys))
-	args := make([]any, 0, len(nodeKeys)+2)
+	args := make([]any, 0, len(nodeKeys)+4)
 	for i, k := range nodeKeys {
 		placeholders[i] = "?"
 		args = append(args, k)
@@ -137,10 +149,12 @@ func (s *Store) LatestCompleteExamReports(nodeKeys []string) (map[string]ExamHis
 		SELECT id, node_key, report_json, created_at FROM exam_history
 		WHERE id IN (
 			SELECT MAX(id) FROM exam_history
-			WHERE node_key IN (%s) AND %s
+			WHERE user_id = ? AND node_key IN (%s) AND %s
 			GROUP BY node_key
-		)`, in, completeExamFilter)
+		) AND user_id = ?`, in, completeExamFilter)
+	args = append([]any{userID}, args...)
 	args = append(args, detection.ExamSourceStabilityCheck)
+	args = append(args, userID)
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {

@@ -20,13 +20,11 @@ import (
 //     addColumnIfMissing (idempotent; SQLite has no IF NOT EXISTS for
 //     ADD COLUMN). Default 0 is the "unowned" bucket — legacy rows stay
 //     visible to legacy queries, which do not filter by user_id.
-//  3. Create one index per table on user_id.
+//  3. Create one index per table on user_id and scope the node_tags primary key.
 //  4. Create system_settings / user_settings and copy legacy settings rows
 //     into system_settings (the legacy table itself is kept for rollback).
-//  5. Backfill: reassign every row still at user_id = 0 to the first
-//     super_admin, if one exists. On a fresh install before ticket 01 seeds
-//     the admin this is a no-op; BackfillUserID is exported so the ticket 01
-//     seeding path can re-run it once the super admin exists.
+//  5. Backfill unowned rows once the first super admin exists. Unowned
+//     detection results and tags in multi-user databases are quarantined.
 //
 // Reference SQL for the whole migration lives in
 // migrations/019_user_id_backfill.sql; the Go side applies the same schema
@@ -53,6 +51,9 @@ var multiTenantTables = []string{
 	"audit_logs",
 	"template",
 }
+
+// unknownOwnerID preserves legacy records whose tenant cannot be established.
+const unknownOwnerID int64 = -1
 
 // migrateMultiTenant applies the ticket 06 schema changes idempotently.
 // Called from migrate() BEFORE MigrateAdminToSuperUser so the settings split
@@ -86,6 +87,9 @@ func (s *Store) migrateMultiTenant() error {
 		if _, err := s.db.Exec(idx); err != nil {
 			return fmt.Errorf("create index idx_%s_user_id: %w", table, err)
 		}
+	}
+	if err := s.migrateTenantNodeTags(); err != nil {
+		return err
 	}
 
 	// 4. Settings split. system_settings takes over the global scope;
@@ -122,11 +126,75 @@ func (s *Store) migrateMultiTenant() error {
 	return s.BackfillUserID()
 }
 
-// BackfillUserID reassigns every business row still marked with the
-// "unowned" user_id = 0 to the first super_admin. It is idempotent and
-// safe to call repeatedly: once rows carry a real owner they are never
-// touched again. When no super_admin exists (fresh install before the
-// ticket 01 seeding runs) the call is a no-op and returns nil.
+// migrateTenantNodeTags makes the node key part of a tenant-scoped primary
+// key. The original (node_key, tag) key prevented two tenants from keeping
+// independent tags for the same upstream node.
+func (s *Store) migrateTenantNodeTags() error {
+	userIDIsPrimaryKey, err := s.hasUserIDInPK("node_tags")
+	if err != nil {
+		return fmt.Errorf("inspect node tags schema: %w", err)
+	}
+	if userIDIsPrimaryKey {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin tenant node tags migration: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+		CREATE TABLE node_tags_tenant (
+			user_id INTEGER NOT NULL DEFAULT 0,
+			node_key TEXT NOT NULL,
+			tag TEXT NOT NULL,
+			PRIMARY KEY (user_id, node_key, tag)
+		)`); err != nil {
+		return fmt.Errorf("create tenant node tags table: %w", err)
+	}
+	if _, err := tx.Exec(`
+		INSERT OR IGNORE INTO node_tags_tenant (user_id, node_key, tag)
+		SELECT user_id, node_key, tag FROM node_tags`); err != nil {
+		return fmt.Errorf("copy tenant node tags: %w", err)
+	}
+	if _, err := tx.Exec(`DROP TABLE node_tags`); err != nil {
+		return fmt.Errorf("drop legacy node tags table: %w", err)
+	}
+	if _, err := tx.Exec(`ALTER TABLE node_tags_tenant RENAME TO node_tags`); err != nil {
+		return fmt.Errorf("publish tenant node tags table: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_node_tags_tag ON node_tags(tag)`); err != nil {
+		return fmt.Errorf("recreate node tags index: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_node_tags_user_id ON node_tags(user_id)`); err != nil {
+		return fmt.Errorf("recreate node tags user index: %w", err)
+	}
+	if err := quarantineLegacyNodeHistory(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit tenant node tags migration: %w", err)
+	}
+	return nil
+}
+
+// Older releases assigned ownerless history to the first super admin on startup.
+// The admin role can move between users, so a legacy owner ID is inconclusive.
+// The node_tags primary key change marks this one-time cleanup in the same transaction.
+func quarantineLegacyNodeHistory(tx *sql.Tx) error {
+	const multipleUsers = `WHERE (SELECT COUNT(*) FROM users) > 1`
+	if _, err := tx.Exec(`UPDATE node_health SET user_id = ? `+multipleUsers, unknownOwnerID); err != nil {
+		return fmt.Errorf("quarantine legacy detection history: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE node_tags SET user_id = ? `+multipleUsers, unknownOwnerID); err != nil {
+		return fmt.Errorf("quarantine legacy node tags: %w", err)
+	}
+	return nil
+}
+
+// BackfillUserID assigns unowned business rows to the first super admin.
+// Unowned detection results and tags in multi-user databases are quarantined.
+// The call is a no-op until the first super admin exists.
 func (s *Store) BackfillUserID() error {
 	superID, err := s.firstSuperAdminID()
 	if err != nil {
@@ -144,9 +212,30 @@ func (s *Store) BackfillUserID() error {
 	}
 	defer tx.Rollback()
 
+	// Older releases wrote some detection results and labels without an owner.
+	// Preserve them outside tenant queries when the database has multiple users.
+	var hasOtherUsers bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE id != ?)`, superID).Scan(&hasOtherUsers); err != nil {
+		return fmt.Errorf("check legacy detection ownership: %w", err)
+	}
+	// Keep the owned snapshot when its legacy unowned counterpart still exists.
+	if _, err := tx.Exec(`DELETE FROM nodes WHERE user_id = 0 AND node_key IN (
+		SELECT node_key FROM nodes WHERE user_id = ?
+	)`, superID); err != nil {
+		return fmt.Errorf("deduplicate unowned node pool: %w", err)
+	}
 	for _, table := range multiTenantTables {
-		stmt := fmt.Sprintf(`UPDATE %s SET user_id = ? WHERE user_id = 0`, table)
-		if _, err := tx.Exec(stmt, superID); err != nil {
+		ownerID := superID
+		if hasOtherUsers && (table == "node_health" || table == "node_tags") {
+			ownerID = unknownOwnerID
+		}
+		update := "UPDATE"
+		if table == "node_tags" {
+			// A matching destination row contains the same tag and owner.
+			update = "UPDATE OR REPLACE"
+		}
+		stmt := fmt.Sprintf(`%s %s SET user_id = ? WHERE user_id = 0`, update, table)
+		if _, err := tx.Exec(stmt, ownerID); err != nil {
 			return fmt.Errorf("backfill %s: %w", table, err)
 		}
 	}

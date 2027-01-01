@@ -162,9 +162,10 @@ func TestDashboardTopNodes_ScopedToUserPool(t *testing.T) {
 	}
 	srv, st := newTestServer(t, []*subscription.Node{adminNode, memberNode})
 
-	// 两个节点都有完整体检记录(报告共享按 node_key,可见性由池过滤决定)
-	seedFullExam(t, st, adminNode.NodeKey(), 95)
-	seedFullExam(t, st, memberNode.NodeKey(), 60)
+	seedFullExamForUser(t, st, adminNode.UserID, adminNode.NodeKey(), 95)
+	seedFullExamForUser(t, st, memberNode.UserID, memberNode.NodeKey(), 60)
+	// 同一节点键的较新报告属于另一用户,不能覆盖成员自己的报告。
+	seedFullExamForUser(t, st, adminNode.UserID, memberNode.NodeKey(), 99)
 
 	rec := httptest.NewRecorder()
 	srv.handleDashboardTopNodes(rec, scopedRequest(http.MethodGet, "/api/dashboard/top-nodes",
@@ -177,6 +178,9 @@ func TestDashboardTopNodes_ScopedToUserPool(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	if len(views) != 1 || views[0].NodeKey != memberNode.NodeKey() {
-		t.Errorf("member sees %+v, want only own pool node %s", views, memberNode.NodeKey())
+		t.Fatalf("member sees %+v, want only own pool node %s", views, memberNode.NodeKey())
+	}
+	if score := views[0].Report.Stability; score == nil || score.Score != 60 {
+		t.Errorf("member report score = %+v, want 60", score)
 	}
 }

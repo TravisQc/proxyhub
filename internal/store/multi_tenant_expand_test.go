@@ -153,6 +153,77 @@ func TestExpand_BackfillToSuperAdmin(t *testing.T) {
 	}
 }
 
+func TestMigrateTenantNodeTagsPreservesOwnership(t *testing.T) {
+	s := newExpandTestStore(t)
+	adminID := seedSuperAdmin(t, s)
+	member, err := s.CreateUser("member", "x", RoleUser, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const sharedKey = "shared.example.com:443"
+	if _, err := s.db.Exec(`
+		DROP TABLE node_tags;
+		CREATE TABLE node_tags (
+			node_key TEXT NOT NULL, tag TEXT NOT NULL, user_id INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (node_key, tag)
+		)`); err != nil {
+		t.Fatalf("restore legacy tag schema: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO node_tags VALUES (?, 'former-admin', ?), (?, 'legacy', 0), (?, 'backfilled', ?)`,
+		sharedKey, member.ID, sharedKey, sharedKey, adminID); err != nil {
+		t.Fatalf("seed legacy tags: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO node_health (node_key, name, source, available, latency_ms, user_id)
+		VALUES (?, 'unowned', 'airport', 1, 99, 0), (?, 'backfilled', 'airport', 1, 98, ?),
+		       (?, 'former-admin', 'airport', 1, 97, ?)`,
+		sharedKey, sharedKey, adminID, sharedKey, member.ID); err != nil {
+		t.Fatalf("seed legacy detection: %v", err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatalf("migrate legacy database: %v", err)
+	}
+	for _, userID := range []int64{adminID, member.ID} {
+		if tags, err := s.ListNodeTagsForUser(userID, []string{sharedKey}); err != nil || len(tags) != 0 {
+			t.Fatalf("user %d sees legacy tags = %v, err = %v", userID, tags, err)
+		}
+		if err := s.ReplaceNodeTagsForUser(userID, sharedKey, []string{"stable"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO node_health (node_key, name, source, available, latency_ms, user_id)
+		VALUES (?, 'owned', 'airport', 1, 42, ?)`, sharedKey, adminID); err != nil {
+		t.Fatalf("seed owned detection: %v", err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatalf("repeat migration: %v", err)
+	}
+
+	for _, userID := range []int64{adminID, member.ID} {
+		tags, err := s.ListNodeTagsForUser(userID, []string{sharedKey})
+		if err != nil || len(tags[sharedKey]) != 1 || tags[sharedKey][0] != "stable" {
+			t.Fatalf("user %d tags = %v, err = %v", userID, tags, err)
+		}
+		health, err := s.GetLatestDetectionResultsForUser(userID, []string{sharedKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if userID == adminID {
+			if got := health[sharedKey]; len(got) != 1 || got[0].Latency != 42 {
+				t.Fatalf("admin health = %v, want only owned detection", got)
+			}
+		} else if len(health) != 0 {
+			t.Fatalf("member sees legacy health = %v", health)
+		}
+	}
+	var quarantined int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM node_health WHERE user_id = ?`, unknownOwnerID).Scan(&quarantined); err != nil || quarantined != 3 {
+		t.Fatalf("quarantined detections = %d, want 3, err = %v", quarantined, err)
+	}
+}
+
 // TestExpand_SettingsSplit verifies the settings table is split into a global
 // system_settings table plus a per-user user_settings table, and that both
 // read/write paths work.

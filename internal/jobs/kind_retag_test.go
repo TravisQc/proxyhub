@@ -20,9 +20,9 @@ func TestRetagAllKind_Registration(t *testing.T) {
 // TestRetagAllKind_EmptyPool tests behavior when node pool is empty.
 func TestRetagAllKind_EmptyPool(t *testing.T) {
 	var poolCalls int
-	nodePool := func() []string { poolCalls++; return nil }
+	nodePool := func() ([]RetagNode, error) { poolCalls++; return nil, nil }
 	var recomputeCalls int
-	recompute := func(key string) error { recomputeCalls++; return nil }
+	recompute := func(int64, string) error { recomputeCalls++; return nil }
 
 	k := &retagAllKind{nodePool: nodePool, recompute: recompute}
 	ctx := context.Background()
@@ -44,9 +44,9 @@ func TestRetagAllKind_EmptyPool(t *testing.T) {
 // TestRetagAllKind_ProcessesAllNodes tests full pool processing.
 func TestRetagAllKind_ProcessesAllNodes(t *testing.T) {
 	pool := []string{"node1", "node2", "node3"}
-	nodePool := func() []string { return pool }
+	nodePool := retagPoolFixture(pool)
 	var processed []string
-	recompute := func(key string) error {
+	recompute := func(_ int64, key string) error {
 		processed = append(processed, key)
 		return nil
 	}
@@ -73,9 +73,9 @@ func TestRetagAllKind_ProcessesAllNodes(t *testing.T) {
 // TestRetagAllKind_ResumesFromCursor tests cursor-based resumption.
 func TestRetagAllKind_ResumesFromCursor(t *testing.T) {
 	pool := []string{"node1", "node2", "node3", "node4"}
-	nodePool := func() []string { return pool }
+	nodePool := retagPoolFixture(pool)
 	var processed []string
-	recompute := func(key string) error {
+	recompute := func(_ int64, key string) error {
 		processed = append(processed, key)
 		return nil
 	}
@@ -105,8 +105,8 @@ func TestRetagAllKind_ResumesFromCursor(t *testing.T) {
 // TestRetagAllKind_EmitsProgressEvents tests progress event emission.
 func TestRetagAllKind_EmitsProgressEvents(t *testing.T) {
 	pool := []string{"node1", "node2"}
-	nodePool := func() []string { return pool }
-	recompute := func(key string) error { return nil }
+	nodePool := retagPoolFixture(pool)
+	recompute := func(int64, string) error { return nil }
 
 	k := &retagAllKind{nodePool: nodePool, recompute: recompute}
 	ctx := context.Background()
@@ -127,8 +127,8 @@ func TestRetagAllKind_EmitsProgressEvents(t *testing.T) {
 // TestRetagAllKind_CallsProgressCallback tests cursor persistence callback.
 func TestRetagAllKind_CallsProgressCallback(t *testing.T) {
 	pool := []string{"node1", "node2", "node3"}
-	nodePool := func() []string { return pool }
-	recompute := func(key string) error { return nil }
+	nodePool := retagPoolFixture(pool)
+	recompute := func(int64, string) error { return nil }
 
 	k := &retagAllKind{nodePool: nodePool, recompute: recompute}
 	ctx := context.Background()
@@ -155,9 +155,9 @@ func TestRetagAllKind_CallsProgressCallback(t *testing.T) {
 // TestRetagAllKind_Cancellation tests context cancellation.
 func TestRetagAllKind_Cancellation(t *testing.T) {
 	pool := []string{"node1", "node2", "node3"}
-	nodePool := func() []string { return pool }
+	nodePool := retagPoolFixture(pool)
 	var processed int
-	recompute := func(key string) error {
+	recompute := func(int64, string) error {
 		processed++
 		return nil
 	}
@@ -182,4 +182,12 @@ func TestRetagAllKind_Cancellation(t *testing.T) {
 	if processed >= len(pool) {
 		t.Errorf("expected early stop, but processed all %d nodes", processed)
 	}
+}
+
+func retagPoolFixture(keys []string) func() ([]RetagNode, error) {
+	nodes := make([]RetagNode, len(keys))
+	for i, key := range keys {
+		nodes[i] = RetagNode{NodeKey: key}
+	}
+	return func() ([]RetagNode, error) { return nodes, nil }
 }

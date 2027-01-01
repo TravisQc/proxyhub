@@ -42,6 +42,10 @@ proxies:
     server: hy2.example.com
     port: 443
     password: hy2-password
+  - name: 'UNKNOWN-01'
+    type: unsupported-protocol
+    server: unknown.example.com
+    port: 443
   - name: 'SS-01'
     type: ss
     server: ss01.example.com
@@ -68,18 +72,18 @@ proxies:
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.Imported != 2 {
-		t.Errorf("imported = %d, want 2(vless + ss;hysteria2 跳过)", resp.Imported)
+	if resp.Imported != 3 {
+		t.Errorf("imported = %d, want 3(vless + hysteria2 + ss)", resp.Imported)
 	}
-	// hysteria2 项起始于原文第 21 行:失败行号必须是真实源行号而非 proxies 下标
-	if len(resp.Failures) != 1 || resp.Failures[0].Line != 21 ||
-		!strings.Contains(resp.Failures[0].Reason, "hysteria2") {
-		t.Errorf("failures = %+v, want [{line:21, reason 含 hysteria2}]", resp.Failures)
+	// 未知协议项的失败行号必须是真实源行号而非 proxies 下标。
+	if len(resp.Failures) != 1 || resp.Failures[0].Line != 26 ||
+		!strings.Contains(resp.Failures[0].Reason, "unsupported-protocol") {
+		t.Errorf("failures = %+v, want [{line:26, reason 含 unsupported-protocol}]", resp.Failures)
 	}
 
 	// 入池:vless reality 节点字段完整(与分享链接路径待遇一致),ss 节点在
 	fakes := s.nodes.(*fakeNodes)
-	var reality, ssFound bool
+	var reality, ssFound, hysteriaFound bool
 	for _, n := range fakes.nodes {
 		if n.Source != "YAML机场" {
 			continue
@@ -97,10 +101,12 @@ proxies:
 			}
 		case "ss":
 			ssFound = true
+		case "hysteria2":
+			hysteriaFound = true
 		}
 	}
-	if !reality || !ssFound {
-		t.Errorf("pool 缺节点: reality=%v ss=%v", reality, ssFound)
+	if !reality || !ssFound || !hysteriaFound {
+		t.Errorf("pool 缺节点: reality=%v hysteria2=%v ss=%v", reality, hysteriaFound, ssFound)
 	}
 }
 

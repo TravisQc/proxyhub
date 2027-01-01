@@ -113,8 +113,8 @@ func TestUpsertNodePoolShard_SameNameAirportUserIsolation(t *testing.T) {
 	}
 
 	// 给用户 B 的 stale 节点挂自动标签:若分片 prune 越界,它会被 A 的刷新删掉。
-	if err := st.ReplaceNodeTags("10.2.2.2:8388", []string{"fast"}); err != nil {
-		t.Fatalf("ReplaceNodeTags() error = %v", err)
+	if err := st.ReplaceNodeTagsForUser(2, "10.2.2.2:8388", []string{"fast"}); err != nil {
+		t.Fatalf("ReplaceNodeTagsForUser() error = %v", err)
 	}
 
 	// 快照用户 B 全部行(逐字段)与 position(position 不在 Node 视图里,直查)。
@@ -191,7 +191,7 @@ func TestUpsertNodePoolShard_SameNameAirportUserIsolation(t *testing.T) {
 	}
 
 	// 用户 B 的 stale 节点标签不被 A 的刷新 prune。
-	bTags, err := st.ListNodeTags([]string{"10.2.2.2:8388"})
+	bTags, err := st.ListNodeTagsForUser(2, []string{"10.2.2.2:8388"})
 	if err != nil {
 		t.Fatalf("ListNodeTags() error = %v", err)
 	}

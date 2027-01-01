@@ -36,7 +36,8 @@ func (s *Server) handleDashboardTopNodes(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	pool := s.nodes.NodesForUser(EffectiveUserID(scope))
+	userID := EffectiveUserID(scope)
+	pool := s.nodes.NodesForUser(userID)
 	keys := make([]string, 0, len(pool))
 	for _, n := range pool {
 		keys = append(keys, n.NodeKey())
@@ -45,7 +46,7 @@ func (s *Server) handleDashboardTopNodes(w http.ResponseWriter, r *http.Request)
 	// 以池内 node_key 为查询域取每节点最新 report(完整体检口径:排除"出网+稳定性"
 	// 任务的缺段报告,总分聚合不被抢占):无体检记录的节点不出现在
 	// 结果中,"已离池"的体检记录天然不在查询域内——两重过滤一次完成。
-	reports, err := s.st.LatestCompleteExamReports(keys)
+	reports, err := s.st.LatestCompleteExamReportsForUser(userID, keys)
 	if err != nil {
 		s.logger.Error("get latest exam reports failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -53,7 +54,7 @@ func (s *Server) handleDashboardTopNodes(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 标签查询失败降级为空(不阻塞主数据,同 handleListNodes 的降级约定)。
-	nodeTags, err := s.st.ListNodeTags(keys)
+	nodeTags, err := s.st.ListNodeTagsForUser(userID, keys)
 	if err != nil {
 		s.logger.Warn("get node tags failed", "error", err)
 		nodeTags = nil

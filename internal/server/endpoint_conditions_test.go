@@ -65,14 +65,20 @@ func TestSubscription_ConditionsFilterByRegion(t *testing.T) {
 func TestSubscription_ConditionsFilterByTag(t *testing.T) {
 	srv, st := newTestServer(t, condPool())
 	h := srv.Handler()
+	ep, err := st.CreateEndpointForUser(1, "nf")
+	if err != nil {
+		t.Fatalf("create endpoint: %v", err)
+	}
 	// 给香港A / 美国C 打 nf-full 标签(node_key = server:port)
-	if err := st.ReplaceNodeTags("a.example.com:8388", []string{"nf-full"}); err != nil {
-		t.Fatalf("ReplaceNodeTags: %v", err)
+	if err := st.ReplaceNodeTagsForUser(ep.UserID, "a.example.com:8388", []string{"nf-full"}); err != nil {
+		t.Fatalf("ReplaceNodeTagsForUser: %v", err)
 	}
-	if err := st.ReplaceNodeTags("c.example.com:8388", []string{"nf-full"}); err != nil {
-		t.Fatalf("ReplaceNodeTags: %v", err)
+	if err := st.ReplaceNodeTagsForUser(ep.UserID, "c.example.com:8388", []string{"nf-full"}); err != nil {
+		t.Fatalf("ReplaceNodeTagsForUser: %v", err)
 	}
-	ep, _ := st.CreateEndpointForUser(1, "nf")
+	if err := st.ReplaceNodeTagsForUser(2, "b.example.com:8388", []string{"nf-full"}); err != nil {
+		t.Fatalf("seed another user's tag: %v", err)
+	}
 	setConditions(t, srv, ep.ID, `{"tags":["nf-full"]}`)
 
 	out := fetchSub(t, h, ep)
@@ -149,13 +155,13 @@ func TestApplyConditions_TagLoadFailureDegrades(t *testing.T) {
 	st.Close() // 关库:后续 ListNodeTags 必然报错
 
 	// 仅 tag 维度:降级丢弃后条件变空 -> 返回全池
-	got := srv.applyConditionsResolved(condPool(), subfilter.Conditions{Tags: []string{"nf-full"}})
+	got := srv.applyConditionsResolved(0, condPool(), subfilter.Conditions{Tags: []string{"nf-full"}})
 	if len(got) != 3 {
 		t.Errorf("tag-load failure should degrade to full pool, got %d nodes", len(got))
 	}
 
 	// tag + region:降级丢弃 tag 后仍按 region 收窄(不是全池,也不是空)
-	got = srv.applyConditionsResolved(condPool(), subfilter.Conditions{
+	got = srv.applyConditionsResolved(0, condPool(), subfilter.Conditions{
 		Regions: []string{"HK"}, Tags: []string{"nf-full"},
 	})
 	if len(got) != 1 || got[0].Name != "香港A" {
@@ -191,7 +197,7 @@ func TestApplyConditions_TagChunkBoundary(t *testing.T) {
 		t.Fatalf("ReplaceNodeTags: %v", err)
 	}
 
-	got := srv.applyConditionsResolved(nodes, subfilter.Conditions{Tags: []string{"nf-full"}})
+	got := srv.applyConditionsResolved(0, nodes, subfilter.Conditions{Tags: []string{"nf-full"}})
 	if len(got) != 2 {
 		t.Fatalf("expected 2 tagged nodes across chunk boundary, got %d", len(got))
 	}

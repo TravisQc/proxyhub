@@ -19,7 +19,7 @@ func detectionTenantNode() *subscription.Node {
 // quickResult 一次 quick 检测写回(可用,延迟 123ms)。
 func quickResult(n *subscription.Node) *subscription.Node {
 	return &subscription.Node{
-		Server: n.Server, Port: n.Port,
+		Server: n.Server, Port: n.Port, UserID: n.UserID,
 		Available: true, Latency: 123,
 		DetectionLastCheck: time.Now(),
 		DetectionKind:      subscription.DetectionKindHealth,
@@ -50,8 +50,7 @@ func loadTenantNode(t *testing.T, s *Store, userID int64, key string) *subscript
 	return nil
 }
 
-// 跨租户静默跳过、本租户正常落库(issue #131):nodes.user_id 是
-// last-writer-wins 归属列,行归其他租户时检测写回不得越租户落库。
+// 跨租户静默跳过、本租户正常落库(issue #131)。
 func TestUpdateNodeDetectionResult_TenantScoped(t *testing.T) {
 	s := newTestStore(t)
 	node := detectionTenantNode()
@@ -99,8 +98,7 @@ func TestUpdateNodeDetectionResult_TenantScoped(t *testing.T) {
 	}
 }
 
-// userID=0 是内部跨分片回退路径(机场测试探测等),不带租户谓词——
-// 钉死该回退是有意语义,防止后续误加谓词把内部路径写死。
+// userID=0 的内部回退路径按已命中的节点属主写回。
 func TestUpdateNodeDetectionResult_ZeroUserFallback(t *testing.T) {
 	s := newTestStore(t)
 	node := detectionTenantNode()

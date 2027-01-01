@@ -338,7 +338,7 @@ func (s *Server) onExamComplete(userID int64, nodeKey string, report detection.E
 			s.logger.Warn("save exam history failed", "error", err)
 		}
 	}
-	if err := s.st.RecomputeNodeTags(nodeKey); err != nil {
+	if err := s.st.RecomputeNodeTagsForUser(userID, nodeKey); err != nil {
 		s.logger.Warn("recompute node tags after exam failed", "error", err)
 	}
 	s.writebackRegionIfNeeded(userID, nodeKey, report)
@@ -387,7 +387,7 @@ func (s *Server) writebackBackfillHealth(userID int64, nodeKey string, report de
 	if node != nil {
 		name, source = node.Name, node.Source
 	}
-	if err := s.st.SaveDetectionResults(results, name, source); err != nil {
+	if err := s.st.SaveDetectionResultsForUser(userID, results, name, source); err != nil {
 		s.logger.Warn("backfill: save detection results failed", "node_key", nodeKey, "error", err)
 	}
 	s.nodes.UpdateNodeTestResultForUser(userID, nodeKey, "real", available, latency, 0, 0, "", "")
@@ -429,7 +429,7 @@ func (s *Server) onSpeedtestComplete(userID int64, node *subscription.Node, resu
 	if res.UpMbps > 0 || res.MinUpMbps == 0 {
 		res.Available = res.DownMbps >= res.MinDownMbps && res.UpMbps >= res.MinUpMbps
 	}
-	if err := s.st.SaveTestResult(node.NodeKey(), node.Name, node.Source, res); err != nil {
+	if err := s.st.SaveTestResultForUser(userID, node.NodeKey(), node.Name, node.Source, res); err != nil {
 		s.logger.Warn("save speedtest result failed", "node_key", node.NodeKey(), "error", err)
 	}
 	s.nodes.UpdateNodeTestResultForUser(userID, node.NodeKey(), "bandwidth", res.Available, res.Latency, res.DownMbps, res.UpMbps, "", "")
@@ -2115,14 +2115,14 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	for _, n := range res.Nodes {
 		pageKeys = append(pageKeys, n.NodeKey())
 	}
-	unlockResults, err := s.st.GetLatestDetectionResults(pageKeys)
+	unlockResults, err := s.st.GetLatestDetectionResultsForUser(effUID, pageKeys)
 	if err != nil {
 		s.logger.Warn("get detection results failed", "error", err)
 		unlockResults = nil // 降级:不附带检测结果,节点仍正常展示
 	}
 
 	// 查当前页节点的自动标签(降级为空:不附带标签,节点仍正常展示)
-	nodeTags, err := s.st.ListNodeTags(pageKeys)
+	nodeTags, err := s.st.ListNodeTagsForUser(effUID, pageKeys)
 	if err != nil {
 		s.logger.Warn("get node tags failed", "error", err)
 		nodeTags = nil
@@ -2130,7 +2130,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 
 	// 查当前页节点最近体检的稳定性分(完整体检口径:排除"出网+稳定性"任务的缺段报告;
 	// 降级为空不阻塞)
-	stabilityScores, err := s.st.LatestCompleteExamScores(pageKeys)
+	stabilityScores, err := s.st.LatestCompleteExamScoresForUser(effUID, pageKeys)
 	if err != nil {
 		s.logger.Warn("get exam scores failed", "error", err)
 		stabilityScores = nil
@@ -2683,12 +2683,13 @@ func (s *Server) handleEndpointPreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	effUID := EffectiveUserID(scope)
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
-	ep, err := s.st.GetEndpointByIDForUser(EffectiveUserID(scope), id)
+	ep, err := s.st.GetEndpointByIDForUser(effUID, id)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -2719,12 +2720,12 @@ func (s *Server) handleEndpointPreview(w http.ResponseWriter, r *http.Request) {
 	for _, n := range nodes {
 		previewKeys = append(previewKeys, n.NodeKey())
 	}
-	unlockResults, err := s.st.GetLatestDetectionResults(previewKeys)
+	unlockResults, err := s.st.GetLatestDetectionResultsForUser(effUID, previewKeys)
 	if err != nil {
 		s.logger.Warn("get detection results for preview failed", "error", err)
 		unlockResults = nil
 	}
-	nodeTags, err := s.st.ListNodeTags(previewKeys)
+	nodeTags, err := s.st.ListNodeTagsForUser(effUID, previewKeys)
 	if err != nil {
 		s.logger.Warn("get node tags for preview failed", "error", err)
 		nodeTags = nil

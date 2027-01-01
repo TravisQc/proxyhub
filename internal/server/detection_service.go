@@ -97,11 +97,11 @@ type DetectionStatus struct {
 // 落库失败则跳过(不中断整体检测,下一轮重试);重算为 best-effort(标签腐化可接受,
 // 见票据 21:晚间定时重算兜底)。批量检测 job(batch_detection kind)经此函数落库。
 func SaveAndRetag(st *store.Store, logger *slog.Logger, node *subscription.Node, results []detection.Result) {
-	if err := st.SaveDetectionResults(results, node.Name, node.Source); err != nil {
+	if err := st.SaveDetectionResultsForUser(node.UserID, results, node.Name, node.Source); err != nil {
 		logger.Warn("save detection results failed", "node_key", node.NodeKey(), "error", err)
 		return
 	}
-	if err := st.RecomputeNodeTags(node.NodeKey()); err != nil {
+	if err := st.RecomputeNodeTagsForUser(node.UserID, node.NodeKey()); err != nil {
 		logger.Warn("recompute node tags after detection failed", "node_key", node.NodeKey(), "error", err)
 	}
 }

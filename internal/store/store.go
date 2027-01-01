@@ -743,19 +743,20 @@ func (s *Store) addNodeInsecureColumn() error {
 }
 
 func (s *Store) backfillNodeInsecureFromClashOpts() error {
-	rows, err := s.db.Query(`SELECT node_key, clash_opts FROM nodes WHERE clash_opts != ''`)
+	rows, err := s.db.Query(`SELECT id, clash_opts FROM nodes WHERE clash_opts != ''`)
 	if err != nil {
 		return fmt.Errorf("query nodes clash_opts for insecure backfill: %w", err)
 	}
-	var keys []string
+	var ids []int64
 	for rows.Next() {
-		var key, raw string
-		if err := rows.Scan(&key, &raw); err != nil {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
 			rows.Close()
 			return err
 		}
 		if clashOptsHasSkipCertVerify(decodeClashOpts(raw)) {
-			keys = append(keys, key)
+			ids = append(ids, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -763,7 +764,7 @@ func (s *Store) backfillNodeInsecureFromClashOpts() error {
 		return err
 	}
 	rows.Close()
-	if len(keys) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
 
@@ -772,9 +773,9 @@ func (s *Store) backfillNodeInsecureFromClashOpts() error {
 		return fmt.Errorf("begin insecure backfill tx: %w", err)
 	}
 	defer tx.Rollback()
-	for _, key := range keys {
-		if _, err := tx.Exec(`UPDATE nodes SET insecure = 1 WHERE node_key = ?`, key); err != nil {
-			return fmt.Errorf("backfill insecure for %s: %w", key, err)
+	for _, id := range ids {
+		if _, err := tx.Exec(`UPDATE nodes SET insecure = 1 WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("backfill insecure for node row %d: %w", id, err)
 		}
 	}
 	return tx.Commit()

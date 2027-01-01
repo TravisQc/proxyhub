@@ -31,30 +31,25 @@ func (s *Store) DeleteAirportNodesForUser(userID int64) (int64, error) {
 	}
 	defer tx.Rollback()
 
-	// 手动机场豁免子查询;userID>0 时按同一属主收窄(同名机场跨用户不串)。
-	manualFilter := ` AND source NOT IN (SELECT name FROM airports WHERE source_type = '` + AirportSourceManual + `'`
-	args := []any{subscription.SourceSelfHosted}
+	// 按节点属主匹配手动机场,以免同名机场互相影响。
+	filter := ` WHERE source != ? AND NOT EXISTS (
+		SELECT 1 FROM airports
+		WHERE source_type = ? AND airports.user_id = nodes.user_id AND airports.name = nodes.source
+	)`
+	args := []any{subscription.SourceSelfHosted, AirportSourceManual}
 	if userID > 0 {
-		manualFilter += ` AND user_id = ?`
+		filter += ` AND user_id = ?`
 		args = append(args, userID)
 	}
-	manualFilter += `)`
 
-	tagQuery := `DELETE FROM node_tags WHERE node_key IN (SELECT node_key FROM nodes WHERE source != ?` + manualFilter
-	nodeQuery := `DELETE FROM nodes WHERE source != ?` + manualFilter
-	if userID > 0 {
-		tagQuery += ` AND user_id = ?`
-		nodeQuery += ` AND user_id = ?`
-		args = append(args, userID)
-	}
-	tagQuery += `)`
-
-	// 先删机场节点的自动标签(需引用 nodes 表筛选,必须在删节点之前)
+	// 先按属主和节点键删除标签,再删除相同范围内的机场节点。
+	tagQuery := `DELETE FROM node_tags WHERE (user_id, node_key) IN (
+		SELECT user_id, node_key FROM nodes` + filter + `)`
 	if _, err := tx.Exec(tagQuery, args...); err != nil {
 		return 0, fmt.Errorf("delete airport node tags: %w", err)
 	}
 
-	res, err := tx.Exec(nodeQuery, args...)
+	res, err := tx.Exec(`DELETE FROM nodes`+filter, args...)
 	if err != nil {
 		return 0, fmt.Errorf("delete airport nodes: %w", err)
 	}

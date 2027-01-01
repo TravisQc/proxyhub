@@ -47,3 +47,30 @@ func TestDetectionResultsRoundtrip(t *testing.T) {
 		t.Error("OpenAI target result not found")
 	}
 }
+
+func TestDetectionResultsAreIsolatedByUser(t *testing.T) {
+	st := newTestStore(t)
+	key := "shared.example.com:443"
+	users := []int64{11, 22}
+	for i, userID := range users {
+		result := detection.Result{NodeKey: key, TargetName: "connectivity", Available: i == 0, Latency: 40 + i}
+		if err := st.SaveDetectionResultsForUser(userID, []detection.Result{result}, "shared", "example"); err != nil {
+			t.Fatalf("save result for user %d: %v", userID, err)
+		}
+	}
+
+	first, err := st.GetLatestDetectionResultsForUser(users[0], []string{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.GetLatestDetectionResultsForUser(users[1], []string{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := first[key]; len(got) != 1 || !got[0].Available || got[0].Latency != 40 {
+		t.Fatalf("first tenant results = %+v", got)
+	}
+	if got := second[key]; len(got) != 1 || got[0].Available || got[0].Latency != 41 {
+		t.Fatalf("second tenant results = %+v", got)
+	}
+}

@@ -15,12 +15,12 @@ const examHistoryRetention = 50
 
 // ExamHistoryEntry 一条深度体检历史记录(报告已从 JSON 解析为结构)。
 type ExamHistoryEntry struct {
-	ID        int64                `json:"id"`
-	NodeKey   string               `json:"node_key"`
-	Report    detection.ExamReport `json:"report"`
+	ID      int64                `json:"id"`
+	NodeKey string               `json:"node_key"`
+	Report  detection.ExamReport `json:"report"`
 	// JobID 产出本记录的 jobs 任务 id(ticket 0022;0 = 任务结果关联前的旧数据)。
-	JobID     int64                `json:"job_id"`
-	CreatedAt time.Time            `json:"created_at"`
+	JobID     int64     `json:"job_id"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // SaveExamHistory 追加一条体检历史并修剪该节点至最近 examHistoryRetention 条。
@@ -100,12 +100,18 @@ func scanExamHistory(row rowScanner) (*ExamHistoryEntry, error) {
 
 // LatestExamHistory 返回某节点最近一次体检记录;无记录返回 (nil, nil)。
 func (s *Store) LatestExamHistory(nodeKey string) (*ExamHistoryEntry, error) {
-	entry, err := scanExamHistory(s.db.QueryRow(`
-		SELECT `+examHistoryColumns+`
+	return s.LatestExamHistoryForUser(0, nodeKey)
+}
+
+// LatestExamHistoryForUser returns a node's latest report within one tenant.
+func (s *Store) LatestExamHistoryForUser(userID int64, nodeKey string) (*ExamHistoryEntry, error) {
+	query := `
+		SELECT ` + examHistoryColumns + `
 		FROM exam_history
-		WHERE node_key = ?
+		WHERE user_id = ? AND node_key = ?
 		ORDER BY id DESC
-		LIMIT 1`, nodeKey))
+		LIMIT 1`
+	entry, err := scanExamHistory(s.db.QueryRow(query, userID, nodeKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -115,18 +121,18 @@ func (s *Store) LatestExamHistory(nodeKey string) (*ExamHistoryEntry, error) {
 	return entry, nil
 }
 
-// ExamHistoryByJob 返回某节点由指定 jobs 任务产出的最新一条体检记录(ticket 0022
+// ExamHistoryByJobForUser 返回某节点由指定 jobs 任务产出的最新一条体检记录(ticket 0022
 // 任务结果精确关联);jobID<=0 或无匹配返回 (nil, nil)。
-func (s *Store) ExamHistoryByJob(nodeKey string, jobID int64) (*ExamHistoryEntry, error) {
+func (s *Store) ExamHistoryByJobForUser(userID int64, nodeKey string, jobID int64) (*ExamHistoryEntry, error) {
 	if jobID <= 0 {
 		return nil, nil
 	}
 	entry, err := scanExamHistory(s.db.QueryRow(`
 		SELECT `+examHistoryColumns+`
 		FROM exam_history
-		WHERE node_key = ? AND job_id = ?
+		WHERE user_id = ? AND node_key = ? AND job_id = ?
 		ORDER BY id DESC
-		LIMIT 1`, nodeKey, jobID))
+		LIMIT 1`, userID, nodeKey, jobID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -136,17 +142,17 @@ func (s *Store) ExamHistoryByJob(nodeKey string, jobID int64) (*ExamHistoryEntry
 	return entry, nil
 }
 
-// LatestExamHistoryInWindow 返回某节点在时间窗 [start, end](闭区间)内最新一条
+// LatestExamHistoryInWindowForUser 返回某节点在时间窗 [start, end](闭区间)内最新一条
 // "旧数据"(job_id=0)体检记录;ticket 0022 时间窗回退用——只匹配任务结果关联前
 // 的口径,带 job_id 的新数据不参与回退(避免把并发任务的产出误归本任务)。
 // 窗口内无记录返回 (nil, nil)。
-func (s *Store) LatestExamHistoryInWindow(nodeKey string, start, end time.Time) (*ExamHistoryEntry, error) {
+func (s *Store) LatestExamHistoryInWindowForUser(userID int64, nodeKey string, start, end time.Time) (*ExamHistoryEntry, error) {
 	entry, err := scanExamHistory(s.db.QueryRow(`
 		SELECT `+examHistoryColumns+`
 		FROM exam_history
-		WHERE node_key = ? AND job_id = 0 AND created_at >= ? AND created_at <= ?
+		WHERE user_id = ? AND node_key = ? AND job_id = 0 AND created_at >= ? AND created_at <= ?
 		ORDER BY id DESC
-		LIMIT 1`, nodeKey, start, end))
+		LIMIT 1`, userID, nodeKey, start, end))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
