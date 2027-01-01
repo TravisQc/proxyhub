@@ -1,38 +1,20 @@
-// Package poolops 提供节点池的单机场维度操作:按来源加载、单机场 upsert 合并。
-//
-// 从 airporttest 上移(原 PoolOperations/StorePoolAdapter,ADR 0025),成为聚合层
-// 共用能力:机场测试的池空补救与单机场刷新(ticket 04)复用同一口径——
-// 解析→地区识别→MergePool carry-forward→分片局部 upsert(issue #143)。
+// Package poolops 提供基于机场 ID 与来源版本的共享池快照操作。
 package poolops
 
 import (
 	"context"
 	"fmt"
 	"slices"
-	"sync"
 
 	"github.com/taliove/proxyhub/internal/region"
 	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// upsertMu 串行化全部 StoreAdapter 实例的池写。UpsertAirportNodes 是
-// "读本机场分片-合并-写本机场分片":读-改-写跨两条 DB 语句,并行写同机场会
-// lost update(后写覆盖先写)。包级而非实例级:aggregator(单机场刷新)与
-// server(机场测试池空补救)各自 new 适配器,而节点池同一进程只有一份,
-// 写必须全局串行。
-var upsertMu sync.Mutex
-
-// Operations 抽象节点池的按源加载与单机场 upsert。
+// Operations addresses contributions by immutable airport ID and revision.
 type Operations interface {
-	// LoadPoolBySource 返回指定属主和来源(机场名)的在架节点(不含 stale)。
-	LoadPoolBySource(userID int64, source string) ([]*subscription.Node, error)
-	// UpsertAirportNodes 把新拉取的节点合并进池(单机场范围):
-	// 该机场旧节点走 MergePool carry-forward,其他机场节点不动。
-	// userID 为机场属主(issue #143 跨用户隔离):机场名是用户自选字符串,
-	// 两用户可有同名机场,分片读写都按 (airportName, userID) 双重限定。
-	// ctx 用于地区识别 L3 的 DNS(取消即中断,识别 best-effort 不阻断入池)。
-	UpsertAirportNodes(ctx context.Context, airportName string, userID int64, fetchedNodes []*subscription.Node) error
+	LoadPoolByAirport(airportID int64) ([]*subscription.Node, error)
+	CommitAirportNodes(ctx context.Context, airport *store.Airport, nodes []*subscription.Node) error
 }
 
 // StoreAdapter 以 store.Store 为底的 Operations 实现。
@@ -48,60 +30,39 @@ func NewStoreAdapter(st *store.Store, rec *region.Recognizer) *StoreAdapter {
 	return &StoreAdapter{store: st, rec: rec}
 }
 
-// LoadPoolBySource 只读本用户本机场的分片,排除 stale。
-func (a *StoreAdapter) LoadPoolBySource(userID int64, source string) ([]*subscription.Node, error) {
-	nodes, err := a.store.LoadNodePoolShard(userID, source)
+// LoadPoolByAirport returns current, enabled contributions for one source.
+func (a *StoreAdapter) LoadPoolByAirport(airportID int64) ([]*subscription.Node, error) {
+	nodes, err := a.store.LoadSharedNodesForAirport(airportID)
 	if err != nil {
-		return nil, fmt.Errorf("load node pool: %w", err)
+		return nil, fmt.Errorf("load airport contributions: %w", err)
 	}
-	return slices.DeleteFunc(nodes, func(n *subscription.Node) bool { return n.Stale }), nil
+	return slices.DeleteFunc(nodes, func(n *subscription.Node) bool { return n.Stale || n.GlobalDisabled }), nil
 }
 
-// UpsertAirportNodes 单机场 upsert:复用全局刷新口径(地区识别 + MergePool),
-// 但只重写本机场本属主的分片(issue #143 Bug 3 + 跨用户隔离):其他机场、
-// 其他用户同名机场的节点全程不动,任一行写失败只回滚本分片,不再连坐全池。
-// 池的读-改-写段由包级 upsertMu 串行,调用方无需自带锁。
-func (a *StoreAdapter) UpsertAirportNodes(ctx context.Context, airportName string, userID int64, fetchedNodes []*subscription.Node) error {
-	// 第一步:统一三层地区识别(issue #37,与全量刷新同一识别器同一口径:
-	// 名称规则 -> 国旗 emoji 反解 -> GeoIP 兜底,best-effort 失败降级 Unknown)。
-	// 只改调用方自己的 fetchedNodes,不触碰共享池,留在临界区外缩短持锁时间。
+// CommitAirportNodes applies one source snapshot using its captured revision.
+func (a *StoreAdapter) CommitAirportNodes(ctx context.Context, airport *store.Airport, nodes []*subscription.Node) error {
+	if airport == nil {
+		return store.ErrInvalidInput
+	}
+	prepared := make([]*subscription.Node, 0, len(nodes))
+	for _, n := range nodes {
+		if n != nil {
+			prepared = append(prepared, subscription.CloneNode(n))
+		}
+	}
 	if a.rec != nil {
-		reqs := make([]region.Request, len(fetchedNodes))
-		for i, node := range fetchedNodes {
-			reqs[i] = region.Request{Name: node.Name, Server: node.Server}
+		reqs := make([]region.Request, len(prepared))
+		for i, n := range prepared {
+			reqs[i] = region.Request{Name: n.Name, Server: n.Server}
 		}
 		codes := a.rec.RecognizeBatch(ctx, reqs)
-		for i, node := range fetchedNodes {
-			node.Region = codes[i]
+		for i, n := range prepared {
+			n.Region = codes[i]
 		}
 	}
-
-	upsertMu.Lock()
-	defer upsertMu.Unlock()
-
-	// 第二步:只加载本机场本属主的旧节点(含 stale),不扫描并解码其他来源。
-	airportOldPool, err := a.store.LoadNodePoolShard(userID, airportName)
-	if err != nil {
-		return fmt.Errorf("load old pool: %w", err)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
-	// 第三步:只对该机场的旧节点做 MergePool(carry-forward 检测状态),
-	// 产出本机场分片的完整新状态(在架 + 消失标 stale)
-	mergedAirport := subscription.MergePool(airportOldPool, fetchedNodes)
-
-	// 属主打标:分片内未归属行(user_id=0,含新拉取节点)归到本次属主,
-	// 与聚合器 ownerUserID 归一规则(Invariant B)一致;upsert 落库的 user_id
-	// 与分片谓词同源,不会出现"写进 A 分片却标着 0"的自相矛盾。
-	for _, n := range mergedAirport {
-		if n.UserID == 0 {
-			n.UserID = userID
-		}
-	}
-
-	// 第四步:分片局部 upsert,只重写本机场本属主
-	if err := a.store.UpsertNodePoolShard(userID, airportName, mergedAirport); err != nil {
-		return fmt.Errorf("upsert airport shard: %w", err)
-	}
-
-	return nil
+	_, err := a.store.CommitAirportSnapshot(airport.ID, airport.Revision, prepared)
+	return err
 }

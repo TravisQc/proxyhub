@@ -11,7 +11,39 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/taliove/proxyhub/internal/detection"
 )
+
+type versionedFakeSink struct {
+	fakeSink
+	versioned []Sample
+}
+
+func (f *versionedFakeSink) SaveMonitorSampleVersioned(nodeKey string, ok bool, latencyMs int, started, finished time.Time, version string) error {
+	f.versioned = append(f.versioned, Sample{NodeKey: nodeKey, OK: ok, LatencyMs: latencyMs, StartedAt: started, CheckedAt: finished, OptionsVersion: version})
+	return nil
+}
+
+func TestMonitorPreservesSharedExecutionMetadataForVersionedSink(t *testing.T) {
+	previous := detection.DefaultCoordinator()
+	c := detection.NewCoordinator(1, 1, nil)
+	detection.SetDefaultCoordinator(c)
+	defer func() { detection.SetDefaultCoordinator(previous); c.Close() }()
+	var observed Sample
+	c.SetResultObserver(func(_ detection.ProbeInfo, value any) error { observed = value.(Sample); return nil })
+	sink := &versionedFakeSink{}
+	monitor := New(fakeSettings{}, sink, nil, testLogger())
+	monitor.SetProvider(fakeProvider{targets: []Target{{NodeKey: "node-versioned", Server: "127.0.0.1", Port: listenTCP(t)}}})
+	monitor.runRound(context.Background())
+	if len(sink.samples) != 0 || len(sink.versioned) != 1 {
+		t.Fatalf("sink dispatch: legacy=%+v versioned=%+v", sink.samples, sink.versioned)
+	}
+	got := sink.versioned[0]
+	if !got.OK || got.OptionsVersion == "" || got.StartedAt.IsZero() || got.CheckedAt.Before(got.StartedAt) || got != observed {
+		t.Fatalf("monitor metadata changed between observer and sink: got=%+v observed=%+v", got, observed)
+	}
+}
 
 type fakeSettings struct{ m map[string]string }
 

@@ -40,11 +40,6 @@ type NodeQueryResult struct {
 	TotalPages int
 }
 
-// QueryNodes 对内存节点池执行筛选 → 排序 → 分页(见 ADR 0013)。
-//
-// 在内存池上操作(而非 SQL),与订阅生成同源,保证后台所见即所得:
-// 池含自建节点、反映最近一次刷新,DB 的 nodes 表只是重启回填快照。
-// blocked 为屏蔽名单(NodeKey→true),用于 Blocked 筛选与结果标记。
 func QueryNodes(nodes []*subscription.Node, blocked map[string]bool, q NodeQuery) NodeQueryResult {
 	filtered := filterNodes(nodes, blocked, q)
 	sortNodes(filtered, q.SortBy, q.SortOrder)

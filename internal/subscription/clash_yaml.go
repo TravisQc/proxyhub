@@ -40,12 +40,13 @@ func parseClashYAML(content, source string) (*ParseResult, bool) {
 			hostsNode = root.Content[i+1]
 		}
 	}
-	if proxiesNode == nil || proxiesNode.Kind != yaml.SequenceNode || len(proxiesNode.Content) == 0 {
+	if proxiesNode == nil || proxiesNode.Kind != yaml.SequenceNode {
 		return nil, false // 无 proxies 键或空列表:不命中
 	}
 
 	result := &ParseResult{}
 	result.Hosts = parseClashHosts(hostsNode, result)
+	validHosts := result.ParseFailures == 0
 	for _, item := range proxiesNode.Content {
 		// 失败计数口径与行解析一致;Line 取 YAML 节点的真实源行号
 		result.TotalLines++
@@ -63,10 +64,20 @@ func parseClashYAML(content, source string) (*ParseResult, bool) {
 		if isMetadataName(node.Name) {
 			continue
 		}
+		if !validHosts {
+			result.addClashFailure(item.Line, "node host context is invalid")
+			continue
+		}
+		node, err = CompileConnectionContext(node, result.Hosts)
+		if err != nil {
+			result.addClashFailure(item.Line, err.Error())
+			continue
+		}
 		// YAML 来源节点没有原始分享链接,RawLink 保持空(spec #64 决策:
 		// share-uri 端点走既有回退重建)。去重由调用方 DedupeByNodeKey 管道完成。
 		result.Nodes = append(result.Nodes, node)
 	}
+	result.ValidSnapshot = len(result.Nodes) > 0 || result.ParseFailures == 0
 	return result, true
 }
 
@@ -151,6 +162,9 @@ func clashProxyToNode(m map[string]any, source string) (*Node, error) {
 		Insecure:        clashBoolByNormalizedKey(m, "skip-cert-verify"),
 		GrpcServiceName: clashNestedString(m, "grpc-opts", "grpc-service-name"),
 		ClashOpts:       sanitizeClashOpts(m, typ, server, port),
+	}
+	if node.Network == "grpc" {
+		node.GrpcAuthority = clashNestedString(m, "grpc-opts", "authority")
 	}
 
 	switch typ {

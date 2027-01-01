@@ -10,7 +10,6 @@ import {
   useNodeFavorites
 } from './composables/useNodeFavorites'
 import { setNodeFavorite } from '@/api/nodes'
-import { SELF_HOSTED } from './utils'
 
 vi.mock('@/api/nodes', () => ({ setNodeFavorite: vi.fn() }))
 
@@ -68,15 +67,14 @@ describe('applyFavoriteOverrides(乐观覆盖)', () => {
   })
 })
 
-describe('quickTab 快捷 Tab(自建专区/已收藏，issue #83)', () => {
+describe('quickTab 快捷 Tab(共享节点/已收藏，issue #83)', () => {
   it('quickTabOf 按 criteria 反推当前 Tab', () => {
     expect(quickTabOf(emptyCriteria())).toBe('all')
-    expect(quickTabOf({ ...emptyCriteria(), source: SELF_HOSTED })).toBe('self')
+    expect(quickTabOf({ ...emptyCriteria(), source: 'shared' })).toBe('all')
     expect(quickTabOf({ ...emptyCriteria(), favorite: true })).toBe('favorite')
   })
 
-  it('applyQuickTab 产出筛选补丁：self 直达 source=自建，favorite 直达已收藏', () => {
-    expect(applyQuickTab('self')).toEqual({ source: SELF_HOSTED, favorite: null })
+  it('applyQuickTab 产出筛选补丁：只保留全部与已收藏', () => {
     expect(applyQuickTab('favorite')).toEqual({ source: '', favorite: true })
     expect(applyQuickTab('all')).toEqual({ source: '', favorite: null })
   })

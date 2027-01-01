@@ -2,18 +2,15 @@ import { computed, type Ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { Node } from '@/types'
 import client from '@/api/client'
-import { isSelfHosted } from '../utils'
 
 // Batch operations on the effective selection (issue #52): the caller passes the effective
 // scope (table checkboxes, or all filtered rows when the select-all-filtered scope is active,
-// see useSelectAllFiltered). Self-hosted nodes are exempt from block/unblock (see CONTEXT.md),
-// so block operations only apply to selectableSelection (airport nodes within the scope).
+// see useSelectAllFiltered). Each user owns an independent block list,
+// so block operations apply to the selected shared nodes in the current personal view.
 // Other operations (refresh-names) apply to all nodes in the scope uniformly.
 export function useNodeBatch(reload: () => void, effectiveSelection: Ref<Node[]>) {
-  // Airport-only subset of the effective scope, for block operations
-  const selectableSelection = computed(() =>
-    effectiveSelection.value.filter((n) => !isSelfHosted(n))
-  )
+  // The entire explicit selection belongs to the current personal block operation.
+  const selectableSelection = computed(() => effectiveSelection.value)
 
   const blockNode = async (row: Node) => {
     await client.post('/nodes/block', { node_key: row.node_key })
@@ -46,7 +43,7 @@ export function useNodeBatch(reload: () => void, effectiveSelection: Ref<Node[]>
   }
 
   const refreshNamesSelected = async () => {
-    // Refresh names applies to all nodes in scope (both airport and self-hosted)
+    // Refresh names applies to all nodes in scope
     const keys = effectiveSelection.value.map((n) => n.node_key)
     if (keys.length === 0) {
       ElMessage.warning('请先选择节点')

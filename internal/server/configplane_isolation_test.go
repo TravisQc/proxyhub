@@ -13,7 +13,7 @@ import (
 
 // TestConfigPlane_TenantSettingsIsolation 配置面租户级设置(视角驱动):
 // 普通用户只见租户级键(带 overridden 标记),写入只落本人 user_settings,
-// 超管专属键被忽略;超管未 impersonate 读写全局。reset 删除覆盖回到跟随全局。
+// Requests containing admin-only keys fail before any write; reset follows global values.
 func TestConfigPlane_TenantSettingsIsolation(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	admin := UserScope{UserID: 1, Role: store.RoleSuperAdmin}
@@ -62,10 +62,19 @@ func TestConfigPlane_TenantSettingsIsolation(t *testing.T) {
 		}
 	})
 
-	t.Run("member writes only tenant keys; admin keys ignored", func(t *testing.T) {
+	t.Run("admin keys reject the whole member request", func(t *testing.T) {
 		code := postSettings(member, `{"settings":{"filter_keywords":"user-bad","ban_threshold":"99"}}`)
-		if code != http.StatusOK {
+		if code != http.StatusForbidden {
 			t.Fatalf("status = %d", code)
+		}
+		if _, err := st.GetUserSetting(2, "filter_keywords"); err == nil {
+			t.Error("rejected request partially wrote private settings")
+		}
+		if code := postSettings(member, `{"reset":["ban_threshold"]}`); code != http.StatusForbidden {
+			t.Errorf("admin-only reset status=%d", code)
+		}
+		if code := postSettings(member, `{"settings":{"filter_keywords":"user-bad"}}`); code != http.StatusOK {
+			t.Fatalf("private save status=%d", code)
 		}
 		// 租户级键落 user_settings
 		if v, _ := st.GetUserSetting(2, "filter_keywords"); v != "user-bad" {
@@ -158,7 +167,7 @@ func TestConfigPlane_FilterChainPerUser(t *testing.T) {
 	}
 }
 
-// filteredFixtureNodes 过滤链夹具:自建豁免 + 两个机场节点(全零 UUID + example.com)。
+// filteredFixtureNodes uses two shared connections with distinct keyword matches.
 func filteredFixtureNodes() []*subscription.Node {
 	return []*subscription.Node{
 		{Name: "good badword node", Server: "a.example.com", Port: 443, Type: "vmess",

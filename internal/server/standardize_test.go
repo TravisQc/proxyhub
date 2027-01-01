@@ -161,18 +161,18 @@ func listNodes(t *testing.T, h http.Handler, cookie *http.Cookie) []nodeViewJSON
 	return resp.Nodes
 }
 
-func TestApplyStandardization_SelfHostedGetsSelfAbbr(t *testing.T) {
+func TestApplyStandardization_SharedSourceHasNoRetiredAbbr(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	// 开启标准化
 	if err := st.SaveSystemSettings(map[string]string{"standardize_names": "true"}); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}
 	nodes := []*subscription.Node{
-		{Name: "我的东京机", Region: "JP", Source: subscription.SourceSelfHosted, Server: "1.2.3.4", Port: 443},
+		{Name: "东京节点", Region: "JP", Source: "shared", Server: "example.com", Port: 443},
 	}
 	std, tmpl := srv.resolveNameConfig(0, nil)
 	out := srv.applyStandardization(nodes, std, tmpl, 0)
-	if out[0].DisplayName == "" || !strings.Contains(out[0].DisplayName, "SELF") {
-		t.Fatalf("self-hosted DisplayName = %q, want to contain SELF", out[0].DisplayName)
+	if out[0].DisplayName == "" || strings.Contains(out[0].DisplayName, "SELF") {
+		t.Fatalf("shared DisplayName = %q, want a name without retired SELF abbreviation", out[0].DisplayName)
 	}
 }

@@ -121,9 +121,7 @@ const normalUser: AdminUser = {
   last_login_at: '2026-07-20T08:00:00Z',
   quota: {
     max_airports: 5,
-    max_endpoints: 10,
-    xray_port_start: 20000,
-    xray_port_end: 20010
+    max_endpoints: 10
   },
   airport_count: 2,
   endpoint_count: 4
@@ -173,6 +171,7 @@ describe('admin/Users', () => {
     // the quota-less super admin row renders placeholders, not a crash
     expect(text).toContain('0/-')
     expect(text).toContain('启用')
+    expect(text).not.toContain('Xray')
   })
 
   it('does not offer disable/delete actions on the super_admin row', async () => {
@@ -231,6 +230,8 @@ describe('admin/Users', () => {
     // quota fields go out flat (backend adminCreateUserRequest), not nested
     expect((payload as { max_airports: number }).max_airports).toBeGreaterThanOrEqual(0)
     expect(payload).not.toHaveProperty('quota')
+    expect(payload).not.toHaveProperty('xray_port_start')
+    expect(payload).not.toHaveProperty('xray_port_end')
   })
 
   it('shows a localized hint when the username is reserved', async () => {
@@ -426,6 +427,8 @@ describe('admin/Users', () => {
     expect(url).toBe('/admin/users/2')
     expect((payload as { max_airports: number }).max_airports).toBe(8)
     expect(payload).not.toHaveProperty('quota')
+    expect(payload).not.toHaveProperty('xray_port_start')
+    expect(payload).not.toHaveProperty('xray_port_end')
   })
 
   it('enter-space calls switchUser API, updates auth store, and navigates home', async () => {

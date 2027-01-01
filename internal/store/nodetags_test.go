@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/taliove/proxyhub/internal/detection"
-	"github.com/taliove/proxyhub/internal/subscription"
 )
 
 // TestNodeTagsTableMigrated 证明 012 迁移接入迁移链路(裸库 Open 后 node_tags 表即存在)。
@@ -173,35 +172,5 @@ func TestRecomputeNodeTags_NoDataClears(t *testing.T) {
 	got, _ := st.ListNodeTags([]string{key})
 	if len(got[key]) != 0 {
 		t.Fatalf("no-data recompute should clear tags, got %v", got[key])
-	}
-}
-
-// TestSaveNodePool_PrunesStaleNodeTags 刷新时消失的节点(标记 stale)标签被清理。
-func TestSaveNodePool_PrunesStaleNodeTags(t *testing.T) {
-	st := newTestStore(t)
-	keep := &subscription.Node{Name: "keep", Server: "keep.example.com", Port: 443, Type: "vmess"}
-	drop := &subscription.Node{Name: "drop", Server: "drop.example.com", Port: 443, Type: "vmess"}
-
-	// 首轮:两个节点都在池中,各打标签。
-	if err := st.SaveNodePool([]*subscription.Node{keep, drop}); err != nil {
-		t.Fatalf("SaveNodePool round1: %v", err)
-	}
-	if err := st.ReplaceNodeTags(keep.NodeKey(), []string{"nf-full"}); err != nil {
-		t.Fatalf("tag keep: %v", err)
-	}
-	if err := st.ReplaceNodeTags(drop.NodeKey(), []string{"openai"}); err != nil {
-		t.Fatalf("tag drop: %v", err)
-	}
-
-	// 次轮:drop 从订阅消失(标记 stale),其标签应被清理;keep 标签保留。
-	if err := st.SaveNodePool([]*subscription.Node{keep}); err != nil {
-		t.Fatalf("SaveNodePool round2: %v", err)
-	}
-	got, _ := st.ListNodeTags([]string{keep.NodeKey(), drop.NodeKey()})
-	if !reflect.DeepEqual(got[keep.NodeKey()], []string{"nf-full"}) {
-		t.Errorf("keep tags = %v, want [nf-full]", got[keep.NodeKey()])
-	}
-	if len(got[drop.NodeKey()]) != 0 {
-		t.Errorf("stale node tags should be pruned, got %v", got[drop.NodeKey()])
 	}
 }

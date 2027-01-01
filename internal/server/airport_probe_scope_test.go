@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/taliove/proxyhub/internal/airporttest"
 	"github.com/taliove/proxyhub/internal/poolops"
@@ -20,14 +19,17 @@ func TestHandleAirportTest_OwnerShard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateManualAirportForUser(8, a.Name); err != nil {
+	b, err := st.CreateManualAirportForUser(8, a.Name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveNodePool([]*subscription.Node{
-		{Name: "本用户", UserID: 7, Source: a.Name, Server: "example.com", Port: 1},
-		{Name: "其他用户", UserID: 8, Source: a.Name, Server: "example.com", Port: 2},
-		{Name: "下架", UserID: 7, Source: a.Name, Server: "example.com", Port: 3, Stale: true, LastSeen: time.Now()},
-		{Name: "其他机场", UserID: 7, Source: "其他", Server: "example.com", Port: 4},
+	if _, err := st.CommitAirportSnapshot(a.ID, a.Revision, []*subscription.Node{
+		{Name: "本用户", Type: "http", Server: "example.com", Port: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CommitAirportSnapshot(b.ID, b.Revision, []*subscription.Node{
+		{Name: "其他用户", Type: "http", Server: "example.com", Port: 2},
 	}); err != nil {
 		t.Fatal(err)
 	}

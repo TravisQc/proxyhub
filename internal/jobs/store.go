@@ -28,7 +28,9 @@ type Record struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	// UserID 任务属主(ticket 07 多租户):0 = 未归属(旧任务/启动期全局任务)。
-	UserID int64
+	UserID      int64
+	Scope       Scope
+	ActorUserID int64
 }
 
 // Insert 追加一条 running 任务记录,返回自增 id。params 为空时存 'null'。
@@ -39,23 +41,7 @@ func (s *Store) Insert(kind, key string, params json.RawMessage) (int64, error) 
 // InsertForUser 追加一条归属指定用户的 running 任务记录(ticket 07)。
 // userID=0 保留旧行为(未归属/旧任务)。
 func (s *Store) InsertForUser(userID int64, kind, key string, params json.RawMessage) (int64, error) {
-	if len(params) == 0 {
-		params = json.RawMessage("null")
-	}
-	now := time.Now()
-	res, err := s.db.Exec(
-		`INSERT INTO jobs (kind, key, params_json, status, cursor, created_at, updated_at, user_id)
-		 VALUES (?, ?, ?, ?, '', ?, ?, ?)`,
-		kind, key, string(params), string(StatusRunning), now, now, userID,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("insert job: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("insert job id: %w", err)
-	}
-	return id, nil
+	return s.InsertScoped(Request{Scope: ScopePrivate, ActorUserID: userID}, userID, kind, key, params)
 }
 
 // UpdateCursor 更新任务续跑游标(每推进一项即调用)。
@@ -83,9 +69,9 @@ func (s *Store) Finish(id int64, status Status) error {
 // LoadRunning 加载所有仍处于 running 的任务(重启恢复用),按 id 升序。
 func (s *Store) LoadRunning() ([]Record, error) {
 	rows, err := s.db.Query(
-		`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id
-		 FROM jobs WHERE status = ? ORDER BY id ASC`,
-		string(StatusRunning),
+		`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id, scope, actor_user_id
+		 FROM jobs WHERE status IN (?,?) ORDER BY id ASC`,
+		string(StatusRunning), string(StatusQueued),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query running jobs: %w", err)
@@ -101,7 +87,7 @@ func (s *Store) LoadRunning() ([]Record, error) {
 			createdStr string
 			updatedStr string
 		)
-		if err := rows.Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID, &rec.Scope, &rec.ActorUserID); err != nil {
 			return nil, fmt.Errorf("scan running job: %w", err)
 		}
 		rec.Params = json.RawMessage(params)
@@ -148,7 +134,7 @@ func (s *Store) HasRunningForUser(userID int64, kind, key string) (bool, error) 
 
 // LoadAll 加载所有任务记录(供任务中心列表展示),按 id 降序(最新在前)。
 func (s *Store) LoadAll() ([]Record, error) {
-	return s.loadJobs(`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id
+	return s.loadJobs(`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id, scope, actor_user_id
 		 FROM jobs ORDER BY id DESC`)
 }
 
@@ -158,8 +144,8 @@ func (s *Store) LoadAllByUser(userID int64) ([]Record, error) {
 	if userID <= 0 {
 		return s.LoadAll()
 	}
-	return s.loadJobs(`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id
-		 FROM jobs WHERE user_id = ? ORDER BY id DESC`, userID)
+	return s.loadJobs(`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id, scope, actor_user_id
+		 FROM jobs WHERE user_id = ? OR scope = 'shared' ORDER BY id DESC`, userID)
 }
 
 func (s *Store) loadJobs(query string, args ...any) ([]Record, error) {
@@ -178,7 +164,7 @@ func (s *Store) loadJobs(query string, args ...any) ([]Record, error) {
 			createdStr string
 			updatedStr string
 		)
-		if err := rows.Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID, &rec.Scope, &rec.ActorUserID); err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
 		}
 		rec.Params = json.RawMessage(params)
@@ -204,9 +190,9 @@ func (s *Store) GetByUser(userID, id int64) (*Record, error) {
 		updatedStr string
 	)
 	err := s.db.QueryRow(
-		`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id
-		 FROM jobs WHERE id = ? AND user_id = ?`, id, userID,
-	).Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID)
+		`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id, scope, actor_user_id
+		 FROM jobs WHERE id = ? AND (user_id = ? OR scope = 'shared')`, id, userID,
+	).Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID, &rec.Scope, &rec.ActorUserID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -230,9 +216,9 @@ func (s *Store) Get(id int64) (*Record, error) {
 		updatedStr string
 	)
 	err := s.db.QueryRow(
-		`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id
+		`SELECT id, kind, key, params_json, status, cursor, created_at, updated_at, user_id, scope, actor_user_id
 		 FROM jobs WHERE id = ?`, id,
-	).Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID)
+	).Scan(&rec.ID, &rec.Kind, &rec.Key, &params, &status, &rec.Cursor, &createdStr, &updatedStr, &rec.UserID, &rec.Scope, &rec.ActorUserID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { computed, reactive, ref } from 'vue'
 import { useSelectAllFiltered } from './useSelectAllFiltered'
 import { emptyCriteria } from '../predicates'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const node = (over: Partial<UnifiedNode> = {}): UnifiedNode =>
   ({

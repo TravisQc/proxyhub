@@ -25,6 +25,7 @@ type BaselineDownProbe func(ctx context.Context) RegionResult
 // SetBaselineDownProbeFactory 覆盖基准下行探针工厂(测试用:注入假探针绕过真实网络)。
 func (d *Detector) SetBaselineDownProbeFactory(factory func(*subscription.Node) (BaselineDownProbe, error)) {
 	d.baselineDownProbeFactory = factory
+	d.customFactories |= customBaseline
 }
 
 // measureBaselineDown 基准下行测量(仅下行):复用体检基准行同一实现——
@@ -46,7 +47,7 @@ func (d *Detector) defaultBaselineDownProbe(node *subscription.Node) (BaselineDo
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Transport: &http.Transport{DialContext: adapter.DialContext}}
+	client := &http.Client{Transport: d.probeTransport(&http.Transport{DialContext: adapter.DialContext})}
 	return func(ctx context.Context) RegionResult {
 		return measureBaselineDown(ctx, client)
 	}, nil
@@ -54,7 +55,7 @@ func (d *Detector) defaultBaselineDownProbe(node *subscription.Node) (BaselineDo
 
 // TestBaselineDown 批量快速测速档:TCP 快筛 fail-fast + 仅基准下行。
 // Available 判定:测量成功且下行 >= MinDownMbps(与 bandwidth 档同一阈值源)。
-func (d *Detector) TestBaselineDown(ctx context.Context, node *subscription.Node) TestResult {
+func (d *Detector) TestBaselineDownRaw(ctx context.Context, node *subscription.Node) TestResult {
 	if err := d.tcpQuickCheckErr(ctx, node); err != nil {
 		return TestResult{
 			Available: false, Mode: "bandwidth",
@@ -107,7 +108,7 @@ func (d *Detector) TestBaselineDown(ctx context.Context, node *subscription.Node
 // TestSpeedtest 单节点快速测速档:基准下行 + 保留上行。
 // 探针直接复用 regionSpeedProbeFactory(体检基准行同一路径:withRegionRetry + 基准行),
 // 上行测量随之保留(RegionResult.UpMbps),bandwidth_up_mbps 字段数据源不断。
-func (d *Detector) TestSpeedtest(ctx context.Context, node *subscription.Node) TestResult {
+func (d *Detector) TestSpeedtestRaw(ctx context.Context, node *subscription.Node) TestResult {
 	if err := d.tcpQuickCheckErr(ctx, node); err != nil {
 		return TestResult{
 			Available: false, Mode: "bandwidth",
@@ -163,6 +164,6 @@ func (d *Detector) TestSpeedtest(ctx context.Context, node *subscription.Node) T
 // TestSpeedtestStream 单节点快速测速 SSE 档:基准端点(Cloudflare __down/__up 就近 POP)
 // + 既有固定时长采样流(Sample 帧契约与 TestBandwidthStream 完全一致,弹框 UX 不变)。
 // 与 legacy 档的差异仅在端点选择:legacy 优先配置 URL,本档锁死基准点(唯一事实源)。
-func (d *Detector) TestSpeedtestStream(ctx context.Context, node *subscription.Node, onSample func(Sample)) TestResult {
+func (d *Detector) TestSpeedtestStreamRaw(ctx context.Context, node *subscription.Node, onSample func(Sample)) TestResult {
 	return d.streamBandwidthTest(ctx, node, downloadFallbackURLs, upstreamUploadURL, onSample)
 }

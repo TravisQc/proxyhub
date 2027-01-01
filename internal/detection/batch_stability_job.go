@@ -111,6 +111,14 @@ func (k *batchStabilityKind) Run(ctx context.Context, params json.RawMessage, cu
 			return ctx.Err()
 		}
 
+		if report.Cancelled {
+			return context.Canceled
+		}
+		if report.Retryable {
+			k.emitEvent(emit, BatchExamEvent{Phase: "node_error", NodeKey: nodeKey, NodeName: node.Name, Current: current, Total: total, Error: report.Error})
+			return fmt.Errorf("batch_stability: probe deferred: %s", report.Error)
+		}
+
 		// 有稳定性段才落历史(与单节点体检/批量体检语义一致)
 		if report.Stability != nil && k.onComplete != nil {
 			k.onComplete(p.UserID, nodeKey, report)
@@ -206,6 +214,12 @@ func (m *BatchStabilityJobManager) Start(nodeKeys []string, nodes []*subscriptio
 // StartFor 与 Start 同语义,但按属主分片(多租户):每用户各自一个进行中批量任务,
 // 互不附加、互不取消;nodes 是活节点列表(含凭证),存入按属主索引的内存旁路。
 func (m *BatchStabilityJobManager) StartFor(userID int64, nodeKeys []string, nodes []*subscription.Node, scope string) (string, error) {
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return m.StartRequestFor(ctx, userID, nodeKeys, nodes, scope)
+}
+
+// StartRequestFor retains the actor independently of the effective owner.
+func (m *BatchStabilityJobManager) StartRequestFor(ctx context.Context, userID int64, nodeKeys []string, nodes []*subscription.Node, scope string) (string, error) {
 	for _, n := range nodes {
 		m.kind.nodes.Store(examNodeRef{userID: userID, nodeKey: n.NodeKey()}, n)
 	}
@@ -216,7 +230,9 @@ func (m *BatchStabilityJobManager) StartFor(userID int64, nodeKeys []string, nod
 	}
 
 	key := batchStabilitySingletonKey
-	sub, err := m.mgr.OpenFor(userID, m.kind.Name(), key, params)
+	request := jobs.RequestFromContext(ctx)
+	request.Scope = jobs.ScopePrivate
+	sub, err := m.mgr.OpenScoped(request, userID, m.kind.Name(), key, params)
 	if err != nil {
 		return "", err
 	}

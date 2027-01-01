@@ -211,7 +211,7 @@ func TestHandleGetExamHistory_EmptyReturnsEmptyArray(t *testing.T) {
 	}
 }
 
-// 缺 node_key/self_node_id -> 400。
+// 缺节点身份 -> 400。
 func TestHandleGetExamLatest_MissingKey(t *testing.T) {
 	srv, _ := newTestServer(t, nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/nodes/exam/latest", nil)

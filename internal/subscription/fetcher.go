@@ -270,7 +270,7 @@ func (f *Fetcher) fetchOnce(ctx context.Context, name, subscriptionURL string, d
 	parsed := ParseWithStats(decoded, name)
 	diag.NodeCount = len(parsed.Nodes)
 	diag.ParseFailures = parsed.ParseFailures
-	if len(parsed.Nodes) == 0 {
+	if !parsed.ValidSnapshot {
 		return nil, false, fmt.Errorf("parse subscription: no valid nodes found")
 	}
 
@@ -338,20 +338,29 @@ func (f *Fetcher) parse(content, source string) ([]*Node, error) {
 
 // parseNode 解析单个节点
 func (f *Fetcher) parseNode(line, source string) (*Node, error) {
+	var node *Node
+	var err error
 	// 支持的协议：vmess://, vless://, trojan://, ss://
 	if strings.HasPrefix(line, "vmess://") {
-		return f.parseVMessNode(line, source)
+		node, err = f.parseVMessNode(line, source)
 	} else if strings.HasPrefix(line, "vless://") {
-		return f.parseVLessNode(line, source)
+		node, err = f.parseVLessNode(line, source)
 	} else if strings.HasPrefix(line, "trojan://") {
-		return f.parseTrojanNode(line, source)
+		node, err = f.parseTrojanNode(line, source)
 	} else if strings.HasPrefix(line, "ss://") {
-		return f.parseShadowsocksNode(line, source)
+		node, err = f.parseShadowsocksNode(line, source)
 	} else if strings.HasPrefix(line, "anytls://") {
-		return f.parseAnyTLSNode(line, source)
+		node, err = f.parseAnyTLSNode(line, source)
+	} else {
+		return nil, fmt.Errorf("unsupported protocol")
 	}
-
-	return nil, fmt.Errorf("unsupported protocol")
+	if err != nil {
+		return nil, err
+	}
+	if err := retainShareConnectionOptions(node, line); err != nil {
+		return nil, err
+	}
+	return node, nil
 }
 
 // parseVMessNode 解析 VMess 节点

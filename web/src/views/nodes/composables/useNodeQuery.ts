@@ -8,7 +8,7 @@ import {
   type SortOrder
 } from '../predicates'
 import { scoreLevel, type ScoreLevel } from '@/components/exam/stability'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 // useNodeQuery 在客户端对统一行集执行 筛选 → 排序 → 分页,全部经 predicates.ts。
 // 状态是结构化条件对象(criteria),与将来的订阅动态查询共享同一谓词模块(票据 23)。

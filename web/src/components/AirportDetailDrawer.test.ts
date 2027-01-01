@@ -215,6 +215,7 @@ const poolNode: Node = {
   latency: 120,
   available: true,
   node_key: 'hk01.example.com:443',
+  node_id: 'node-shared',
   blocked: false,
   stale: false,
   availability_source: 'real',
@@ -364,7 +365,7 @@ describe('AirportDetailDrawer', () => {
     const btn = wrapper.findAll('button').find((b) => b.text() === '体检')
     await btn!.trigger('click')
     expect(examOpen).toHaveBeenCalledWith(
-      { node_key: poolNode.node_key },
+      { node_key: poolNode.node_id },
       poolNode.display_name,
       poolNode.server
     )
@@ -382,7 +383,7 @@ describe('AirportDetailDrawer', () => {
 
     expect(nodesCalls()).toHaveLength(1)
     expect(nodesCalls()[0][1]).toEqual({
-      params: { page: 1, page_size: 10, source: '极速机场' }
+      params: { page: 1, page_size: 10, airport_id: 7 }
     })
     expect(wrapper.find('.pg-total').text()).toBe('42')
   })
@@ -395,7 +396,17 @@ describe('AirportDetailDrawer', () => {
     await flushPromises()
     expect(nodesCalls()).toHaveLength(2)
     expect(nodesCalls()[1][1]).toEqual({
-      params: { page: 2, page_size: 10, source: '极速机场' }
+      params: { page: 2, page_size: 10, airport_id: 7 }
+    })
+  })
+
+  it('切换到同名机场时仍按新的来源 ID 重新查询', async () => {
+    const wrapper = mountDrawer(true)
+    await flushPromises()
+    await wrapper.setProps({ airport: { ...airport, id: 8 } })
+    await flushPromises()
+    expect(nodesCalls().at(-1)![1]).toEqual({
+      params: { page: 1, page_size: 10, airport_id: 8 }
     })
   })
 
@@ -407,7 +418,7 @@ describe('AirportDetailDrawer', () => {
     await wrapper.find('.pg-next').trigger('click')
     await flushPromises()
     expect(nodesCalls().at(-1)![1]).toEqual({
-      params: { page: 2, page_size: 10, source: '极速机场' }
+      params: { page: 2, page_size: 10, airport_id: 7 }
     })
 
     await wrapper.find('input.el-input-stub').setValue('日本')
@@ -415,7 +426,7 @@ describe('AirportDetailDrawer', () => {
     await new Promise((r) => setTimeout(r, 400))
     await flushPromises()
     expect(nodesCalls().at(-1)![1]).toEqual({
-      params: { page: 1, page_size: 10, source: '极速机场', keyword: '日本' }
+      params: { page: 1, page_size: 10, airport_id: 7, keyword: '日本' }
     })
   })
 
@@ -434,7 +445,7 @@ describe('AirportDetailDrawer', () => {
     const after = nodesCalls()
     expect(after.length).toBe(before + 1)
     expect(after.at(-1)![1]).toEqual({
-      params: { page: 1, page_size: 10, source: '极速机场', keyword: '日本' }
+      params: { page: 1, page_size: 10, airport_id: 7, keyword: '日本' }
     })
   })
 
@@ -447,14 +458,14 @@ describe('AirportDetailDrawer', () => {
     await new Promise((r) => setTimeout(r, 400))
     await flushPromises()
     expect(nodesCalls().at(-1)![1]).toEqual({
-      params: { page: 1, page_size: 10, source: '极速机场', keyword: 'JP' }
+      params: { page: 1, page_size: 10, airport_id: 7, keyword: 'JP' }
     })
 
     await input.setValue('')
     await new Promise((r) => setTimeout(r, 400))
     await flushPromises()
     expect(nodesCalls().at(-1)![1]).toEqual({
-      params: { page: 1, page_size: 10, source: '极速机场' }
+      params: { page: 1, page_size: 10, airport_id: 7 }
     })
   })
 

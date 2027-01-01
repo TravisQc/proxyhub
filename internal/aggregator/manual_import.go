@@ -15,7 +15,8 @@ import (
 //
 // 互斥语义与单机场刷新一致:refreshStartMu 临界区内做冲突检查 + upsert,
 // 全量刷新、同机场单机场刷新、同机场机场测试任一在跑即 ErrRefreshConflict(409)。
-// upsert 语义同单机场刷新:该机场旧节点 carry-forward,其他机场不动,不跑健康检查。
+// 导入按捕获版本原子替换该来源的完整贡献,共享身份和其他来源贡献保留。
+// 来源提交后调度独立的自动健康父任务。
 // ctx 透传给地区识别 L3 的 DNS(请求取消即中断,识别 best-effort 不阻断导入)。
 func (a *Aggregator) ImportManualAirportNodes(ctx context.Context, airport *store.Airport, nodes []*subscription.Node) error {
 	a.refreshStartMu.Lock()
@@ -30,17 +31,12 @@ func (a *Aggregator) ImportManualAirportNodes(ctx context.Context, airport *stor
 		return err
 	}
 
-	// 属主打标:导入节点归属机场属主分片(未归属行归一到超管,同拉取路径)。
-	owner := a.ownerUserID(airport.UserID)
-	for _, n := range nodes {
-		n.UserID = owner
-		n.Source = current.Name
+	if current.Revision != airport.Revision {
+		return store.ErrAirportRevisionChanged
 	}
-
-	// 分片 upsert 按 (机场名, 属主) 双重限定(issue #143 跨用户隔离):
-	// 两用户同名机场的手动导入互不影响。
-	if err := a.poolOps.UpsertAirportNodes(ctx, current.Name, owner, nodes); err != nil {
-		return fmt.Errorf("upsert airport nodes: %w", err)
+	if err := a.submitAirportSnapshot(ctx, airport, nodes); err != nil {
+		return fmt.Errorf("commit manual airport snapshot: %w", err)
 	}
-	return a.reloadAirportNodes(owner, current.Name, nodes)
+	a.scheduleAirportDetection(ctx, airport.ID)
+	return nil
 }

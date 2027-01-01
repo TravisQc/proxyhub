@@ -5,8 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h, inject, provide, toRef, type Ref } from 'vue'
 import NodeTable from './NodeTable.vue'
-import { SELF_HOSTED } from '../utils'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const ElTableStub = defineComponent({
   name: 'ElTable',
@@ -94,9 +93,17 @@ const node = (over: Partial<UnifiedNode> = {}): UnifiedNode =>
     ...over
   }) as UnifiedNode
 
-const mountTable = (nodes: UnifiedNode[]) =>
+const mountTable = (nodes: UnifiedNode[], superAdmin = false) =>
   mount(NodeTable, {
-    props: { nodes, loading: false, detecting: false, page: 1, pageSize: 20, total: nodes.length },
+    props: {
+      nodes,
+      superAdmin,
+      loading: false,
+      detecting: false,
+      page: 1,
+      pageSize: 20,
+      total: nodes.length
+    },
     global: {
       directives: { loading: {} },
       stubs: {
@@ -164,31 +171,27 @@ describe('NodeTable 行内屏蔽/解除屏蔽（issue #82）', () => {
     expect(wrapper.emitted('block')).toBeUndefined()
   })
 
-  it('自建节点（屏蔽豁免）不渲染屏蔽/取消屏蔽按钮', () => {
-    const row = node({ node_key: 'k-self', source: SELF_HOSTED, self_node_id: 7, enabled: true })
-    const wrapper = mountTable([row])
-
+  it('普通用户只能管理本人视图，不能全站禁用节点', () => {
+    const wrapper = mountTable([node({ source: 'shared', origin_count: 2 })])
     const texts = opsButtonTexts(wrapper, 0)
-    expect(texts).not.toContain('屏蔽')
-    expect(texts).not.toContain('取消屏蔽')
-    // 密度收敛后行布局统一为「详情 | 编辑 | 更多▾(命名/刷新名称/启停/删除)」(critique P1)
-    expect(texts).toEqual(['详情', '编辑', '更多', '命名', '刷新名称', '禁用', '删除'])
+    expect(texts).toContain('屏蔽')
+    expect(texts).not.toContain('全站禁用')
+    expect(texts).not.toContain('删除')
+    expect(wrapper.text()).toContain('2 个来源')
   })
 
-  it('混合列表中屏蔽按钮只出现在机场行', () => {
-    const wrapper = mountTable([
-      node({ node_key: 'k-airport' }),
-      node({ node_key: 'k-self', source: SELF_HOSTED, self_node_id: 7, enabled: true })
-    ])
-
-    expect(opsButtonTexts(wrapper, 0)).toContain('屏蔽')
-    expect(opsButtonTexts(wrapper, 1)).not.toContain('屏蔽')
+  it('超管可全站禁用，动作携带稳定节点引用', async () => {
+    const row = node({ node_id: 'node-opaque', node_key: 'node-opaque', source: 'shared' })
+    const wrapper = mountTable([row], true)
+    const button = wrapper.findAll('button').find((b) => b.text() === '全站禁用')!
+    await button.trigger('click')
+    expect(wrapper.emitted('toggle-global-disabled')![0]).toEqual([row])
   })
 
-  it('机场行与自建行都渲染「命名」槽位入口,点击 emit assign-slot(issue #98)', async () => {
+  it('不同来源共享节点都渲染「命名」槽位入口,点击 emit assign-slot(issue #98)', async () => {
     const wrapper = mountTable([
       node({ node_key: 'k-airport' }),
-      node({ node_key: 'k-self', source: SELF_HOSTED, self_node_id: 7, enabled: true })
+      node({ node_key: 'k-self', source: 'shared' })
     ])
 
     expect(opsButtonTexts(wrapper, 0)).toContain('命名')

@@ -30,14 +30,14 @@ type topNodeView struct {
 // handleDashboardTopNodes 优质节点聚合:返回"体检过且当前在节点池"的节点清单。
 // Go 侧不算加权总分(前端复用 calculateExamScore 排序取 Top 10,计分单一事实源);
 // 不做分页,返回全量(上限 topNodesMax)。空结果返回 [] 而非 null。
-// 按请求者用户空间取池(多租户):普通用户只聚合自己池内的节点。
+// 共享事实叠加当前用户的私人来源名称与地区覆盖。
 func (s *Server) handleDashboardTopNodes(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.mustUserScope(w, r)
 	if !ok {
 		return
 	}
 	userID := EffectiveUserID(scope)
-	pool := s.nodes.NodesForUser(userID)
+	pool := s.personalNodeView(filterStaleNodes(s.nodes.Nodes()), userID)
 	keys := make([]string, 0, len(pool))
 	for _, n := range pool {
 		keys = append(keys, n.NodeKey())

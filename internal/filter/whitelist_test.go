@@ -55,29 +55,18 @@ func TestFilterByWhitelist_CaseInsensitiveSubstring(t *testing.T) {
 	}
 }
 
-func TestFilterByWhitelist_SelfHostedExempt(t *testing.T) {
+func TestFilterByWhitelist_HistoricalSourceHasNoImmunity(t *testing.T) {
 	nodes := []*subscription.Node{
 		{Name: "自建美国", Source: subscription.SourceSelfHosted},
 		{Name: "香港机场", Source: "机场A"},
 		{Name: "德国机场", Source: "机场A"},
 	}
 
-	// 白名单只留"香港"，但自建节点即使不命中也必须保留（FailBack）
 	result := FilterByWhitelist(nodes, []string{"香港"})
+	if len(result) != 1 || result[0].Name != "香港机场" {
+		t.Fatalf("historical source bypassed whitelist: %v", names(result))
+	}
 
-	got := names(result)
-	if len(got) != 2 {
-		t.Fatalf("len = %d, want 2 (香港机场 + 自建美国), got %v", len(got), got)
-	}
-	hasSelf := false
-	for _, n := range result {
-		if n.Source == subscription.SourceSelfHosted {
-			hasSelf = true
-		}
-	}
-	if !hasSelf {
-		t.Error("self-hosted node must be exempt from whitelist")
-	}
 }
 
 func TestFilterByWhitelist_DoesNotMutateInput(t *testing.T) {

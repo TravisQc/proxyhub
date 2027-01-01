@@ -16,7 +16,6 @@ import {
   sortNodes,
   type NodeFilterCriteria
 } from './predicates'
-import { SELF_HOSTED } from './utils'
 
 const node = (over: Partial<Node> = {}): Node =>
   ({
@@ -51,9 +50,9 @@ describe('matchesSource', () => {
   it('空来源匹配所有', () => {
     expect(matchesSource(node(), '')).toBe(true)
   })
-  it('self-hosted 仅匹配自建节点', () => {
-    expect(matchesSource(node({ source: SELF_HOSTED }), SELF_HOSTED)).toBe(true)
-    expect(matchesSource(node({ source: '机场A' }), SELF_HOSTED)).toBe(false)
+  it('共享来源只匹配共享来源', () => {
+    expect(matchesSource(node({ source: 'shared' }), 'shared')).toBe(true)
+    expect(matchesSource(node({ source: '机场A' }), 'shared')).toBe(false)
   })
   it('具体机场名精确匹配', () => {
     expect(matchesSource(node({ source: '机场A' }), '机场A')).toBe(true)

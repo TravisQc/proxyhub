@@ -82,10 +82,10 @@ func TestFilterAvailable_ThreeState(t *testing.T) {
 		"health-dead": false, // confirmed dead by health check: filtered
 		"real-dead":   false, // confirmed dead by real probe: filtered
 		"available":   true,  // detected available: admitted
-		"self-dead":   true,  // self-hosted exemption: retained even when dead
+		"self-dead":   false, // retired source follows confirmed failure
 	}
-	if len(result) != 3 {
-		t.Fatalf("len(result) = %d, want 3 (unchecked + available + self-dead)", len(result))
+	if len(result) != 2 {
+		t.Fatalf("len(result) = %d, want 2 (unchecked + available)", len(result))
 	}
 	for name, admitted := range want {
 		if got := containsNode(result, name); got != admitted {
@@ -185,8 +185,8 @@ func TestDeduplicateNodes_DetectedBeatsUnchecked(t *testing.T) {
 	// the unchecked node compares as +infinity.
 	f := NewFilter(0, true)
 	nodes := []*subscription.Node{
-		uncheckedNode("unchecked", "dup.example.com"),      // Latency=0
-		detectedNode("detected", "dup.example.com", 9000),  // far worse Latency
+		uncheckedNode("unchecked", "dup.example.com"),     // Latency=0
+		detectedNode("detected", "dup.example.com", 9000), // far worse Latency
 	}
 
 	result := f.deduplicateNodes(nodes)

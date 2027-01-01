@@ -8,14 +8,17 @@ import (
 	"testing"
 
 	"github.com/taliove/proxyhub/internal/detection"
+	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
 func TestHandleNodeExamCancel_NoActiveExam(t *testing.T) {
 	node := examNode()
-	srv, _ := newTestServer(t, []*subscription.Node{node})
+	srv, st := newTestServer(t, []*subscription.Node{node})
+	superID := seedSuperAdmin(t, st)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/nodes/exam/cancel?node_key="+node.NodeKey(), nil)
+	req = req.WithContext(ContextWithUserScope(req.Context(), UserScope{UserID: superID, Role: store.RoleSuperAdmin}))
 	w := httptest.NewRecorder()
 	srv.handleNodeExamCancel(w, req)
 
@@ -26,7 +29,8 @@ func TestHandleNodeExamCancel_NoActiveExam(t *testing.T) {
 
 func TestHandleNodeExamCancel_CancelsRunningJobNoHistory(t *testing.T) {
 	node := examNode()
-	srv, _ := newTestServer(t, []*subscription.Node{node})
+	srv, st := newTestServer(t, []*subscription.Node{node})
+	superID := seedSuperAdmin(t, st)
 
 	started := make(chan struct{})
 	var saved int
@@ -42,11 +46,12 @@ func TestHandleNodeExamCancel_CancelsRunningJobNoHistory(t *testing.T) {
 		func(userID int64, _ string, _ detection.ExamReport) { mu.Lock(); saved++; mu.Unlock() },
 	)
 
-	sub := srv.examJobs.Open(node.NodeKey(), node)
+	sub := srv.examJobs.OpenFor(superID, node.NodeKey(), node)
 	defer sub.Close()
 	<-started
 
 	req := httptest.NewRequest(http.MethodPost, "/api/nodes/exam/cancel?node_key="+node.NodeKey(), nil)
+	req = req.WithContext(ContextWithUserScope(req.Context(), UserScope{UserID: superID, Role: store.RoleSuperAdmin}))
 	w := httptest.NewRecorder()
 	srv.handleNodeExamCancel(w, req)
 	if w.Code != http.StatusOK {

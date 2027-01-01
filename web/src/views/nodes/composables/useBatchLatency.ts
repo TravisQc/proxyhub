@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import client from '@/api/client'
 import type { NodeTestResult } from '@/types'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 import { useBatchJob } from './useBatchJob'
 
 // 批量测试延迟:并发测节点真实代理延迟与连通性,不做下载/上传测速。
@@ -29,8 +29,7 @@ export function useSingleLatencyTest(reload: () => Promise<void> | void) {
     const next = new Set(testingLatencyKeys.value)
     next.add(key)
     testingLatencyKeys.value = next
-    const target =
-      row.self_node_id != null ? { self_node_id: row.self_node_id } : { node_key: row.node_key }
+    const target = { node_key: row.node_id || row.node_key }
     try {
       const res = await client.post<unknown, NodeTestResult>('/nodes/test', {
         ...target,

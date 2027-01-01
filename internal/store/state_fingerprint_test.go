@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/taliove/proxyhub/internal/subscription"
 )
 
 // testFingerprintKey 测试用认证密钥(恰好 32 字节)。
@@ -24,11 +26,12 @@ func populateFingerprintState(t *testing.T, s *Store) {
 	if _, err := s.CreateAirport("机场A", "https://a.example.com/sub?token=aaa"); err != nil {
 		t.Fatalf("CreateAirport() error = %v", err)
 	}
-	if err := s.CreateSelfHostedNode(&SelfHostedNode{
-		Name: "自建1", Protocol: "vless", Server: "1.2.3.4", Port: 443,
-		UUID: "uuid-1", Password: "pw-1", TLS: true, Enabled: true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode() error = %v", err)
+	airports, err := s.ListAirports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CommitAirportSnapshot(airports[0].ID, airports[0].Revision, []*subscription.Node{sharedFixtureNode("shared", 443)}); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.SetSetting("min_available_nodes", "5"); err != nil {
 		t.Fatalf("SetSetting() error = %v", err)
@@ -136,7 +139,7 @@ func TestRetainedStateFingerprint_Deterministic(t *testing.T) {
 	// 记录数符合预期
 	want := map[string]int{
 		"settings": 3, "endpoints": 2, "airports": 1,
-		"self_hosted_nodes": 1, "distribution_paths": 1, "distribution_nodes": 1,
+		"shared_nodes": 1, "distribution_paths": 1, "distribution_nodes": 1,
 	}
 	for name, n := range want {
 		if c := collectionByName(t, fp1, name); c.Count != n {
@@ -347,11 +350,11 @@ func TestRetainedStateFingerprint_SecretsNotInDigest(t *testing.T) {
 	before := fingerprintOf(t, s)
 
 	// 1) 轮换全部机密值: endpoints.token、airports.url、
-	//    self_hosted_nodes.uuid/password、admin_pass_hash、feishu_webhook
+	//    shared_nodes.node_json/canonical_config、admin_pass_hash、feishu_webhook
 	stmts := []string{
 		`UPDATE endpoints SET token = 'rotated-secret-token'`,
 		`UPDATE airports SET url = 'https://a.example.com/sub?token=rotated'`,
-		`UPDATE self_hosted_nodes SET uuid = 'rotated-uuid', password = 'rotated-pw'`,
+		`UPDATE shared_nodes SET connection_fingerprint = 'rotated'`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -380,8 +383,7 @@ func TestRetainedStateFingerprint_SecretsNotInDigest(t *testing.T) {
 	}{
 		{"endpoints", `UPDATE endpoints SET alias = 'stable-changed'`},
 		{"airports", `UPDATE airports SET name = '机场A-新'`},
-		{"self_hosted_nodes", `UPDATE self_hosted_nodes SET server = '9.9.9.9'`},
-		{"self_hosted_nodes", `UPDATE self_hosted_nodes SET grpc_authority = 'changed.example.com'`},
+		{"shared_nodes", `UPDATE shared_nodes SET global_disabled = 1`},
 		{"distribution_paths", `UPDATE distribution_paths SET lb_strategy = 'hash'`},
 		{"distribution_nodes", `UPDATE distribution_nodes SET region = 'JP'`},
 	}
@@ -421,8 +423,8 @@ func TestRetainedStateFingerprint_Lines(t *testing.T) {
 	if len(lines) == 0 {
 		t.Fatal("Lines() 为空")
 	}
-	if lines[0] != "fingerprint_version=2" {
-		t.Errorf("lines[0] = %q, want fingerprint_version=2", lines[0])
+	if lines[0] != "fingerprint_version=3" {
+		t.Errorf("lines[0] = %q, want fingerprint_version=3", lines[0])
 	}
 	if !strings.HasPrefix(lines[1], "schema_hash=") || len(strings.TrimPrefix(lines[1], "schema_hash=")) != 64 {
 		t.Errorf("lines[1] = %q, want schema_hash=<64 hex>", lines[1])

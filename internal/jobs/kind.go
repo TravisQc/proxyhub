@@ -15,6 +15,7 @@ import (
 type Status string
 
 const (
+	StatusQueued Status = "queued"
 	// StatusRunning 任务开始即落此态。
 	StatusRunning Status = "running"
 	// StatusDone 自然完成(Run 返回 nil 且未被取消)。
@@ -49,6 +50,13 @@ type Kind interface {
 	Run(ctx context.Context, params json.RawMessage, cursor string, emit func(json.RawMessage), progress func(cursor string)) error
 	// Resumable 报告重启时仍 running 的任务应从游标续跑(批量任务)还是标记中断(单发任务)。
 	Resumable() bool
+}
+
+// CompletionResult carries a successful result through Kind.Run's error return.
+// Ordinary errors remain failures even when the kind has a completion hook.
+type CompletionResult interface {
+	error
+	JobCompleted()
 }
 
 // completionHooker 可选接口:kind 实现它则在任务自然完成(未取消且无错)时接到通知,

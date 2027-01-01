@@ -15,18 +15,11 @@ import (
 
 	"github.com/taliove/proxyhub/internal/airporttest"
 	"github.com/taliove/proxyhub/internal/filter"
+	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// endpointDeliverableNodes 计算该订阅地址"此刻会下发的节点集合":
-// 池 → 精选候选集替换 → 全局过滤链(宕机免疫:监控集合节点跳过可用性/延迟,
-// issue #101)→ 端点条件 → 名称标准化(跳过槽位节点)
-// → 名称槽位(ADR 0047 / issue #96)→ 精选项别名(命名链最终层,issue #85),
-// 与 /sub 生成链同源(所见即所得)。
-// 槽位模式(ep.SlotMode)走独立精简链,见 slotModeDeliverable。
-// 拉取验证、池快照、现场实测、后台预览四处共用这一个选择逻辑(ADR 0028 决策 1)。
-// 池与自建节点按端点属主分片(ticket 07;UserID 0 = 全局池)。
 func (s *Server) endpointDeliverableNodes(ep *store.Endpoint) []*subscription.Node {
 	if ep.SlotMode {
 		return s.slotModeDeliverable(ep)
@@ -61,7 +54,7 @@ func (s *Server) slotModeDeliverable(ep *store.Endpoint) []*subscription.Node {
 		idOf[sl.NodeKey] = sl.ID
 	}
 
-	pool := s.mergeSelfHosted(s.nodes.NodesForUser(ep.UserID), ep.UserID)
+	pool := s.personalNodeView(s.nodes.NodesForUser(ep.UserID), ep.UserID)
 	var nodes []*subscription.Node
 	for _, n := range pool {
 		if _, ok := nameOf[n.NodeKey()]; ok {
@@ -272,8 +265,6 @@ func (s *Server) handleEndpointTestProbe(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// ProbeCore 会在样本上镜像检活结果。下发链可能直接返回在线池指针,
-	// 且即时合并的自建节点不带属主,因此只在独立副本上补属主和检活。
 	snapshot := make([]*subscription.Node, len(nodes))
 	for i, n := range nodes {
 		copyNode := *n
@@ -283,15 +274,20 @@ func (s *Server) handleEndpointTestProbe(w http.ResponseWriter, r *http.Request)
 		snapshot[i] = &copyNode
 	}
 	run := s.probeRuns.create(ep.ID, body.Full, len(snapshot))
-	go s.runEndpointProbe(run.RunID, snapshot, body.Full)
+	probeCtx := jobs.WithRequest(context.Background(), jobs.RequestFromContext(r.Context()))
+	go s.runEndpointProbeContext(probeCtx, run.RunID, snapshot, body.Full)
 	writeJSON(w, run)
 }
 
 // runEndpointProbe 后台执行:抽样检活 + 写回池(与健康检查同语义),
 // 进度经 hooks 落入内存注册表。
 func (s *Server) runEndpointProbe(runID string, nodes []*subscription.Node, full bool) {
+	s.runEndpointProbeContext(context.Background(), runID, nodes, full)
+}
+
+func (s *Server) runEndpointProbeContext(ctx context.Context, runID string, nodes []*subscription.Node, full bool) {
 	core := airporttest.NewProbeCore(s.probeChecker, s.nodes)
-	_, err := core.Probe(context.Background(), nodes, full, airporttest.ProbeHooks{
+	_, err := core.Probe(ctx, nodes, full, airporttest.ProbeHooks{
 		OnSampled: func(sampled int) error {
 			s.probeRuns.markSampled(runID, sampled)
 			return nil

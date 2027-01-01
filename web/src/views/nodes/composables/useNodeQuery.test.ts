@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { ref } from 'vue'
 import { useNodeQuery } from './useNodeQuery'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const node = (over: Partial<UnifiedNode> = {}): UnifiedNode =>
   ({

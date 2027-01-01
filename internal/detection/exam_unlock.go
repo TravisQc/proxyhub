@@ -122,7 +122,7 @@ func (d *Detector) defaultUnlockProbe(node *subscription.Node) (UnlockProbe, err
 		return nil, err
 	}
 	client := &http.Client{
-		Transport: &http.Transport{DialContext: adapter.DialContext},
+		Transport: d.probeTransport(&http.Transport{DialContext: adapter.DialContext}),
 		Timeout:   unlockSegmentTimeout,
 	}
 	return newUnlockProbe(client, node), nil

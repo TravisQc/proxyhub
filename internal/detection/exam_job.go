@@ -100,6 +100,8 @@ func (e examResult) Error() string {
 	return fmt.Sprintf("exam(%s): report ready", e.nodeKey)
 }
 
+func (examResult) JobCompleted() {}
+
 // Run 跑一场体检:解析出活节点 -> 运行 runner(逐事件转 JSON emit)-> 返回包装的 report。
 // 落历史决策在 OnComplete hook,读 finalize 后的权威 cancelled 状态,消除取消到达时刻竞态。
 func (k *examKind) Run(ctx context.Context, params json.RawMessage, _ string, emit func(json.RawMessage), _ func(string)) error {
@@ -114,6 +116,9 @@ func (k *examKind) Run(ctx context.Context, params json.RawMessage, _ string, em
 	node := v.(*subscription.Node)
 
 	report := k.run(ctx, node, func(e ExamEvent) {
+		if e.Phase == "cancelled" {
+			return // The runtime emits one authoritative cancellation frame.
+		}
 		b, err := json.Marshal(e)
 		if err != nil {
 			if k.onErr != nil {
@@ -123,6 +128,15 @@ func (k *examKind) Run(ctx context.Context, params json.RawMessage, _ string, em
 		}
 		emit(b)
 	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if report.Cancelled {
+		return context.Canceled
+	}
+	if report.Retryable {
+		return fmt.Errorf("exam: probe deferred: %s", report.Error)
+	}
 
 	// 返回包装的 report(自然完成标记):OnComplete 取出并落历史。
 	// 建会话失败等(report.Stability=nil)也到此,OnComplete 据此不落历史。
@@ -261,26 +275,37 @@ func NewExamJobManager(run ExamRunner, onComplete func(userID int64, nodeKey str
 // Open 启动或附加该节点的体检任务,并返回一次订阅(回放 + 直播)。供 SSE handler 使用。
 // 等价于 OpenFor(0, ...)(未归属分片,旧语义)。
 func (m *ExamJobManager) Open(nodeKey string, node *subscription.Node) *ExamSubscription {
-	return m.open(0, nodeKey, node, false)
+	return m.OpenFor(0, nodeKey, node)
 }
 
 // OpenForce 强制开始一场新体检:已收口的旧任务直接丢弃重开(用于"重新体检",
 // 避免 TTL 窗口内附加到上次结果);仍在运行的任务不打断,按 Open 语义附加。
 func (m *ExamJobManager) OpenForce(nodeKey string, node *subscription.Node) *ExamSubscription {
-	return m.open(0, nodeKey, node, true)
+	return m.OpenForceFor(0, nodeKey, node)
 }
 
 // OpenFor 与 Open 同语义,但按属主分片(多租户):同 nodeKey 不同用户各自单实例。
 func (m *ExamJobManager) OpenFor(userID int64, nodeKey string, node *subscription.Node) *ExamSubscription {
-	return m.open(userID, nodeKey, node, false)
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return m.OpenRequestFor(ctx, userID, nodeKey, node)
 }
 
 // OpenForceFor 与 OpenForce 同语义,但按属主分片(多租户)。
 func (m *ExamJobManager) OpenForceFor(userID int64, nodeKey string, node *subscription.Node) *ExamSubscription {
-	return m.open(userID, nodeKey, node, true)
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return m.OpenForceRequestFor(ctx, userID, nodeKey, node)
 }
 
-func (m *ExamJobManager) open(userID int64, nodeKey string, node *subscription.Node, force bool) *ExamSubscription {
+// OpenRequestFor preserves the real actor when the effective owner is impersonated.
+func (m *ExamJobManager) OpenRequestFor(ctx context.Context, userID int64, nodeKey string, node *subscription.Node) *ExamSubscription {
+	return m.open(ctx, userID, nodeKey, node, false)
+}
+
+func (m *ExamJobManager) OpenForceRequestFor(ctx context.Context, userID int64, nodeKey string, node *subscription.Node) *ExamSubscription {
+	return m.open(ctx, userID, nodeKey, node, true)
+}
+
+func (m *ExamJobManager) open(ctx context.Context, userID int64, nodeKey string, node *subscription.Node, force bool) *ExamSubscription {
 	// 活节点存内存旁路(凭证不进 params_json)。先暂存进 pending:若 mgr 判定为新任务,
 	// 会在锁内、Run goroutine 启动前调 OnStartFor 把它原子晋升进 nodes(被 Run LoadAndDelete 消费),
 	// 消除"Run 抢先于旁路写入"的竞态。附加到既有任务不触发 OnStartFor,暂存由收尾 LoadAndDelete 清掉,
@@ -294,10 +319,12 @@ func (m *ExamJobManager) open(userID int64, nodeKey string, node *subscription.N
 	m.kind.pending.Store(ref, node)
 
 	var inner *jobs.Subscription
+	request := jobs.RequestFromContext(ctx)
+	request.Scope = jobs.ScopePrivate
 	if force {
-		inner, err = m.mgr.OpenForceFor(userID, m.kind.Name(), nodeKey, params)
+		inner, err = m.mgr.OpenForceScoped(request, userID, m.kind.Name(), nodeKey, params)
 	} else {
-		inner, err = m.mgr.OpenFor(userID, m.kind.Name(), nodeKey, params)
+		inner, err = m.mgr.OpenScoped(request, userID, m.kind.Name(), nodeKey, params)
 	}
 	// 收尾清理暂存:创建路径 OnStartFor 已 LoadAndDelete(此处 no-op);附加路径 OnStartFor 未触发,
 	// 此处删掉暂存,避免活节点(含凭证)留存超出任务生命周期。

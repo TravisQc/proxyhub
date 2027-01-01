@@ -15,33 +15,16 @@ import (
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-type shardedNodeSource struct {
-	NodeSource
-	byUser map[int64][]*subscription.Node
-}
-
-func (s *shardedNodeSource) NodesForUser(userID int64) []*subscription.Node {
-	return s.byUser[userID]
-}
-
-func TestHandleBatchLatency_DedupeStaleCancelAndIsolation(t *testing.T) {
-	const (
-		adminID int64 = 7
-		userBID int64 = 8
-	)
+func TestHandleBatchLatency_SharedSelectionStaleAndPrivateCancel(t *testing.T) {
+	srv, st := newTestServer(t, nil)
+	adminID := seedSuperAdmin(t, st)
+	userBID := seedQuotaUser(t, st, "bob", 5, 5)
 
 	activeNode := &subscription.Node{Name: "A1", Type: "http", Server: "a1.example.com", Port: 443, Source: "ap", UserID: adminID}
 	staleNode := &subscription.Node{Name: "A2", Type: "http", Server: "a2.example.com", Port: 443, Source: "ap", UserID: adminID, Stale: true}
 	bobNode := &subscription.Node{Name: "B1", Type: "http", Server: "b1.example.com", Port: 443, Source: "ap", UserID: userBID}
 
-	srv, st := newTestServer(t, nil)
-	srv.nodes = &shardedNodeSource{
-		NodeSource: srv.nodes,
-		byUser: map[int64][]*subscription.Node{
-			adminID: {activeNode, staleNode},
-			userBID: {bobNode},
-		},
-	}
+	srv.nodes.(*fakeNodes).nodes = []*subscription.Node{activeNode, staleNode, bobNode}
 
 	var called atomic.Int32
 	block := make(chan struct{})
@@ -69,7 +52,7 @@ func TestHandleBatchLatency_DedupeStaleCancelAndIsolation(t *testing.T) {
 		return req.WithContext(ContextWithUserScope(req.Context(), scope))
 	}
 
-	// 1. Dedupe explicit node_keys & cross-tenant isolation (admin cannot target bob's node)
+	// Shared selection spans contributors and deduplicates repeated IDs.
 	body, _ := json.Marshal(map[string]any{
 		"node_keys": []string{activeNode.NodeKey(), activeNode.NodeKey(), bobNode.NodeKey()},
 	})
@@ -82,8 +65,8 @@ func TestHandleBatchLatency_DedupeStaleCancelAndIsolation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode resp: %v", err)
 	}
-	if total := int(resp["total"].(float64)); total != 1 {
-		t.Errorf("total = %d, want 1 (deduped + bob node excluded)", total)
+	if total := int(resp["total"].(float64)); total != 2 {
+		t.Errorf("total = %d, want 2 shared nodes after deduplication", total)
 	}
 	<-started
 
@@ -120,7 +103,16 @@ func TestHandleBatchLatency_DedupeStaleCancelAndIsolation(t *testing.T) {
 	}
 	resp = nil
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-	if total := int(resp["total"].(float64)); total != 1 {
-		t.Errorf("all-scope total = %d, want 1 (stale node excluded)", total)
+	if total := int(resp["total"].(float64)); total != 2 {
+		t.Errorf("all-scope total = %d, want 2 (stale node excluded)", total)
+	}
+	waitJobTerminal(t, st, "batch_latency", "batch_latency")
+	rec = httptest.NewRecorder()
+	srv.handleBatchLatency(rec, reqWithBody(http.MethodPost, "/api/nodes/latency/batch", `{}`, bobScope))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("ordinary full-pool request status=%d, want 403", rec.Code)
+	}
+	if called.Load() < 2 {
+		t.Errorf("shared selected probes were not executed: %d", called.Load())
 	}
 }

@@ -32,19 +32,19 @@ func (noopPoolWriter) UpdateNodeTestResultForUser(_ int64, _, _ string, _ bool, 
 	return false
 }
 
-// fakePoolOps 池操作假实现:LoadPoolBySource 返回预设节点,Upsert 并入内存
+// fakePoolOps 按机场 ID 读取并替换当前来源快照。
 type fakePoolOps struct {
 	nodes    []*subscription.Node
 	upserted []*subscription.Node
 }
 
-func (f *fakePoolOps) LoadPoolBySource(_ int64, _ string) ([]*subscription.Node, error) {
+func (f *fakePoolOps) LoadPoolByAirport(_ int64) ([]*subscription.Node, error) {
 	return f.nodes, nil
 }
 
-func (f *fakePoolOps) UpsertAirportNodes(_ context.Context, _ string, _ int64, fetched []*subscription.Node) error {
+func (f *fakePoolOps) CommitAirportNodes(_ context.Context, _ *store.Airport, fetched []*subscription.Node) error {
 	f.upserted = fetched
-	f.nodes = append(f.nodes, fetched...)
+	f.nodes = fetched
 	return nil
 }
 

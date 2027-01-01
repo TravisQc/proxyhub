@@ -30,10 +30,10 @@ func newStabilityCheckDetector(t *testing.T) *Detector {
 	d.SetExamConfigProvider(func() ExamConfig {
 		return ExamConfig{StabilityDurationSec: 1, StabilityIntervalMs: 50, ProbeURL: "https://example.com/generate_204", ProbeTimeoutSec: 5}
 	})
-	d.stabilityProbeFactory = func(*subscription.Node) (StabilityProbe, error) {
+	d.SetStabilityProbeFactory(func(*subscription.Node) (StabilityProbe, error) {
 		return func(context.Context) (int, bool) { return 42, true }, nil
-	}
-	d.egressProbeFactory = func(*subscription.Node) (EgressProbe, error) {
+	})
+	d.SetEgressProbeFactory(func(*subscription.Node) (EgressProbe, error) {
 		return EgressProbe{
 			IPv4: func(context.Context) EgressIPv4 {
 				return EgressIPv4{IP: "203.0.113.7", Country: "United States", CountryCode: "US", Hosting: true}
@@ -43,15 +43,15 @@ func newStabilityCheckDetector(t *testing.T) *Detector {
 				return EgressDNS{ResolverIP: "198.51.100.9", ResolverGeo: "United States - Example DNS"}
 			},
 		}, nil
-	}
-	d.regionSpeedProbeFactory = func(*subscription.Node) (RegionSpeedProbe, error) {
+	})
+	d.SetRegionSpeedProbeFactory(func(*subscription.Node) (RegionSpeedProbe, error) {
 		t.Fatal("region speed factory must not be called by egress+stability check")
 		return nil, errors.New("unreachable")
-	}
-	d.unlockProbeFactory = func(*subscription.Node) (UnlockProbe, error) {
+	})
+	d.SetUnlockProbeFactory(func(*subscription.Node) (UnlockProbe, error) {
 		t.Fatal("unlock factory must not be called by egress+stability check")
 		return nil, errors.New("unreachable")
-	}
+	})
 	return d
 }
 
@@ -104,9 +104,9 @@ func TestExamStreamEgressStability_RunsEgressAndStabilityOnly(t *testing.T) {
 // 建会话失败:返回的报告仍带来源标记(供调用方识别口径),但无稳定性段(不落历史)。
 func TestExamStreamEgressStability_SessionFailureMarksSource(t *testing.T) {
 	d := newStabilityCheckDetector(t)
-	d.stabilityProbeFactory = func(*subscription.Node) (StabilityProbe, error) {
+	d.SetStabilityProbeFactory(func(*subscription.Node) (StabilityProbe, error) {
 		return nil, errors.New("create proxy session failed")
-	}
+	})
 
 	report := d.ExamStreamEgressStability(context.Background(), stabilityCheckNode(), func(ExamEvent) {})
 

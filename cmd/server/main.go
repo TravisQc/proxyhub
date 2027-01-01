@@ -22,12 +22,12 @@ import (
 	"github.com/taliove/proxyhub/internal/geoip"
 	"github.com/taliove/proxyhub/internal/instance"
 	"github.com/taliove/proxyhub/internal/jobs"
+	"github.com/taliove/proxyhub/internal/legacyxray"
 	"github.com/taliove/proxyhub/internal/nodemon"
 	"github.com/taliove/proxyhub/internal/server"
 	"github.com/taliove/proxyhub/internal/service"
 	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
-	"github.com/taliove/proxyhub/internal/xraymgr"
 )
 
 func main() {
@@ -116,6 +116,9 @@ func run(opts config.RuntimeOptions) error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	if err := legacyxray.Run(ctx, legacyxray.Config{Store: st, WorkDir: filepath.Join(filepath.Dir(cfg.Storage.Path), "xray"), Logger: logger}); err != nil {
+		logger.Warn("legacy Xray retirement requires attention", "error", err)
+	}
 
 	// 系统是否已初始化（首次运行需通过 Web 向导设置账号）
 	initialized, err := st.IsSystemInitialized()
@@ -131,9 +134,15 @@ func run(opts config.RuntimeOptions) error {
 	// 告警器从数据库设置动态读取 webhook（无需重启即可修改）
 	alerter := alert.NewAlerter(st)
 
+	coordinator := detection.NewCoordinator(max(1, cfg.HealthCheck.Concurrent), 1024, st.Jobs())
+	if err := coordinator.RecoverInterrupted(); err != nil {
+		return fmt.Errorf("恢复共享检测队列: %w", err)
+	}
+	detection.SetDefaultCoordinator(coordinator)
+	defer coordinator.Close()
+
 	// 聚合调度器（后台定时：拉取 → 检查 → 过滤 → 告警）
 	agg := aggregator.New(cfg, alerter, st, logger)
-	go agg.Run(ctx)
 
 	// IP 地理位置解析（后台异步）
 	resolver := geoip.NewResolver(st, "")
@@ -152,22 +161,8 @@ func run(opts config.RuntimeOptions) error {
 	srv := server.New(cfg, st, agg, WebFS, logger, detectionSvc, resolver)
 	srv.SetDetectionJobs(detectionJobs)
 	srv.SetVersion(version, buildTime)
-
-	// 每用户 Xray 实例管理(ticket 08):工作目录落在数据库目录内的 xray/ 下
-	// (开发 var/data/xray,生产 /var/lib/proxyhub/xray——必须在 systemd unit 的
-	// ReadWritePaths 之内;历史上用 "../xray" 会被 filepath.Join 归一到
-	// /var/lib/xray,ProtectSystem=strict 下只读,服务起不来),Manager 内部负责 MkdirAll;
-	// 实例按需启动(用户面板/管理面 Start),此处只接线不拉起进程。
-	xrayMgr, err := xraymgr.New(xraymgr.Config{
-		Store:   st,
-		Nodes:   agg,
-		WorkDir: filepath.Join(filepath.Dir(cfg.Storage.Path), "xray"),
-		Logger:  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("初始化 xray 管理器: %w", err)
-	}
-	srv.SetXrayManager(xrayMgr)
+	coordinator.SetResultObserver(srv.PersistSharedProbeResult)
+	go agg.Run(ctx)
 
 	srv.RecoverJobs()            // 重启恢复:遗留 running 体检任务标记 interrupted
 	go srv.StartExamSweeper(ctx) // 后台清扫过期(超过 TTL)的体检任务

@@ -103,7 +103,7 @@ func TestClashProxyVLessReality(t *testing.T) {
 			{Name: "GRPC01", Type: "vless", Server: "grpc01.example.com", Port: 443,
 				UUID: uuid, Network: "grpc", TLS: true, GrpcServiceName: "svc"},
 		}
-		realityKeys := []string{"flow", "servername", "client-fingerprint", "reality-opts", "udp"}
+		realityKeys := []string{"flow", "client-fingerprint", "reality-opts", "udp"}
 		for _, node := range nodes {
 			got, err := ClashProxy(node, node.Name)
 			if err != nil {
@@ -113,6 +113,9 @@ func TestClashProxyVLessReality(t *testing.T) {
 				if _, exists := got[k]; exists {
 					t.Errorf("%s: non-reality vless must not emit %q, got %v", node.Name, k, got[k])
 				}
+			}
+			if node.SNI != "" && got["servername"] != node.SNI {
+				t.Errorf("%s: TLS servername was lost", node.Name)
 			}
 		}
 	})

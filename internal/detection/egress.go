@@ -223,7 +223,7 @@ func (d *Detector) defaultEgressProbe(node *subscription.Node) (EgressProbe, err
 		return EgressProbe{}, err
 	}
 	client := &http.Client{
-		Transport: &http.Transport{DialContext: adapter.DialContext},
+		Transport: d.probeTransport(&http.Transport{DialContext: adapter.DialContext}),
 		Timeout:   egressSegmentTimeout,
 	}
 	return newEgressProbe(client), nil

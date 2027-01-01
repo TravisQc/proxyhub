@@ -82,7 +82,7 @@ func (s *Server) sitePathMiddleware(next http.Handler) http.Handler {
 //   - relative href/src become absolute: "/<sitePath>/..." when a Site Path
 //     is configured, plain "/..." at the root
 //   - window.__PH_BASE__ is injected only when a Site Path is set (the SPA
-//     runtime defaults to '' at the root)
+//     runtime defaults to ” at the root)
 //
 // Lazy-loaded chunks and CSS preload deps are module-relative (import.meta
 // resolution) and follow the entry module's location, so no JS rewriting is

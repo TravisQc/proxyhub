@@ -192,6 +192,14 @@ func (k *batchExamKind) Run(ctx context.Context, params json.RawMessage, cursor 
 			return ctx.Err()
 		}
 
+		if report.Cancelled {
+			return context.Canceled
+		}
+		if report.Retryable {
+			k.emitEvent(emit, BatchExamEvent{Phase: "node_error", NodeKey: nodeKey, NodeName: node.Name, Current: current, Total: total, Error: report.Error})
+			return fmt.Errorf("batch_exam: probe deferred: %s", report.Error)
+		}
+
 		// 有稳定性段才走完成回调(与单节点体检语义一致);backfill 例外——
 		// 死节点/出网全失败/建会话失败时报告无稳定性段,但"补齐信息"恰恰要把
 		// connectivity=不可用 写回 node_health(Check H1:否则死节点永远是空杠)。
@@ -237,8 +245,9 @@ func (k *batchExamKind) emitEvent(emit func(json.RawMessage), ev BatchExamEvent)
 
 // BatchExamJobManager 批量体检任务管理器:封装 jobs.Manager,提供启动/取消/订阅接口。
 type BatchExamJobManager struct {
-	mgr  *jobs.Manager
-	kind *batchExamKind
+	mgr           *jobs.Manager
+	kind          *batchExamKind
+	scheduledKind *batchExamKind
 }
 
 // BatchExamJobOption 配置批量体检任务管理器。
@@ -289,8 +298,9 @@ func NewBatchExamJobManager(runSimplified SimplifiedExamRunner, runFull ExamRunn
 	}
 	mgr := jobs.NewManager(cfg.store, mopts...)
 	mgr.Register(k)
-
-	return &BatchExamJobManager{mgr: mgr, kind: k}
+	scheduled := &batchExamKind{runSimplified: runSimplified, runFull: runFull, runBackfill: cfg.runBackfill, onComplete: onComplete, onErr: cfg.onErr}
+	mgr.Register(scheduledBatchExamKind{scheduled})
+	return &BatchExamJobManager{mgr: mgr, kind: k, scheduledKind: scheduled}
 }
 
 // Start 启动批量体检任务:nodeKeys 为空则对全部节点体检。返回任务 key(供订阅/取消)。
@@ -304,6 +314,12 @@ func (m *BatchExamJobManager) Start(nodeKeys []string, nodes []*subscription.Nod
 // scope 为触发范围标记("all"/"selected"),仅记录进 params 供任务中心展示。
 // mode 为体检模式(simplified/full),空按 simplified。
 func (m *BatchExamJobManager) StartFor(userID int64, nodeKeys []string, nodes []*subscription.Node, scope string, mode string) (string, error) {
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return m.StartRequestFor(ctx, userID, nodeKeys, nodes, scope, mode)
+}
+
+// StartRequestFor retains the actor independently of the effective owner.
+func (m *BatchExamJobManager) StartRequestFor(ctx context.Context, userID int64, nodeKeys []string, nodes []*subscription.Node, scope string, mode string) (string, error) {
 	// 活节点存内存旁路(按属主索引)
 	for _, n := range nodes {
 		m.kind.nodes.Store(examNodeRef{userID: userID, nodeKey: n.NodeKey()}, n)
@@ -321,7 +337,9 @@ func (m *BatchExamJobManager) StartFor(userID int64, nodeKeys []string, nodes []
 
 	// 任务 key 固定为 "batch_exam"(按属主分片单例:同一用户同一时刻只能跑一个批量体检)
 	key := "batch_exam"
-	sub, err := m.mgr.OpenFor(userID, m.kind.Name(), key, params)
+	request := jobs.RequestFromContext(ctx)
+	request.Scope = jobs.ScopePrivate
+	sub, err := m.mgr.OpenScoped(request, userID, m.kind.Name(), key, params)
 	if err != nil {
 		return "", err
 	}
@@ -355,4 +373,36 @@ func (m *BatchExamJobManager) CancelFor(userID int64, key string) bool {
 // RecoverInterrupted 将重启前仍在运行的批量体检标记为 interrupted,保留已有进度和历史。
 func (m *BatchExamJobManager) RecoverInterrupted() error {
 	return m.mgr.RecoverOwn()
+}
+
+// scheduledBatchExamKind separates the system orchestration from private batches.
+type scheduledBatchExamKind struct{ *batchExamKind }
+
+func (scheduledBatchExamKind) Name() string { return "scheduled_batch_exam" }
+
+// StartScheduled runs one explicitly shared system batch without a user owner.
+func (m *BatchExamJobManager) StartScheduled(nodeKeys []string, nodes []*subscription.Node, mode string) (string, error) {
+	p, err := newBatchExamParams(nodeKeys, "all", mode)
+	if err != nil {
+		return "", err
+	}
+	params, err := json.Marshal(p)
+	if err != nil {
+		return "", fmt.Errorf("scheduled_batch_exam: marshal params: %w", err)
+	}
+	for _, node := range nodes {
+		m.scheduledKind.nodes.Store(examNodeRef{nodeKey: node.NodeKey()}, subscription.CloneNode(node))
+	}
+	const key = "scheduled_batch_exam"
+	sub, err := m.mgr.OpenForceScoped(jobs.Request{Scope: jobs.ScopeShared}, 0, key, key, params)
+	if err != nil {
+		return "", err
+	}
+	sub.Close()
+	return key, nil
+}
+
+// CancelScheduled stops the system parent; shared probe executions retain their own contexts.
+func (m *BatchExamJobManager) CancelScheduled(key string) bool {
+	return m.mgr.CancelShared("scheduled_batch_exam", key)
 }

@@ -3,6 +3,9 @@
     <template v-if="job">
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="任务类型">{{ kindLabel(job.kind) }}</el-descriptions-item>
+        <el-descriptions-item label="作用域">{{
+          job.scope === 'shared' ? '共享执行' : '个人任务'
+        }}</el-descriptions-item>
         <el-descriptions-item label="范围">{{ scopeLabel(job) }}</el-descriptions-item>
         <el-descriptions-item label="状态">
           <el-tag :type="statusMeta(job.status).tag" size="small">
@@ -19,9 +22,6 @@
         <el-descriptions-item label="更新时间">{{
           formatTime(job.updated_at)
         }}</el-descriptions-item>
-        <el-descriptions-item label="原始标识" :span="2">
-          <span class="mono">{{ job.kind }}/{{ job.key }}</span>
-        </el-descriptions-item>
       </el-descriptions>
 
       <!-- 刷新任务:关联 refresh_runs 的统计与每机场事件流 -->
@@ -201,7 +201,8 @@ const progressText = computed(() => (props.job ? parseProgress(props.job.cursor)
 const paramsText = computed(() => {
   if (!props.job?.params) return ''
   try {
-    return JSON.stringify(JSON.parse(props.job.params), null, 2)
+    const params = props.job.params
+    return JSON.stringify(typeof params === 'string' ? JSON.parse(params) : params, null, 2)
   } catch {
     return props.job.params
   }

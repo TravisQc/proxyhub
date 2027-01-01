@@ -4,8 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -72,7 +72,6 @@ func TestNodePicksBrokenMarker(t *testing.T) {
 		}
 	}
 }
-
 
 // 后台预览走同一条链(ADR 0005 预览=下发不破坏)。
 func TestNodePicks_SubOnlyPickedNodes(t *testing.T) {
@@ -334,14 +333,12 @@ func TestNodePicks_MultiTenantIsolation(t *testing.T) {
 	}
 }
 
-// TestNodePicks_InvalidStoredJSONDegrades 库中精选 JSON 损坏时降级为未配置
-// (宁可全量,与过滤链读取失败的降级风格一致),不把订阅打挂。
-// 边界校验使脏数据无法经 API 落库,故直接构造端点对象测解析降级。
-func TestNodePicks_InvalidStoredJSONDegrades(t *testing.T) {
+// Malformed nonempty picks retain an invalid selection instead of selecting all.
+func TestNodePicks_InvalidStoredJSONStaysRestrictive(t *testing.T) {
 	srv, _ := newTestServer(t, picksPool())
 	broken := &store.Endpoint{ID: 1, NodePicks: "{corrupt"}
-	if picks := srv.endpointNodePicks(broken); picks != nil {
-		t.Errorf("endpointNodePicks(corrupt) = %v, want nil (degrade to unconfigured)", picks)
+	if picks := srv.endpointNodePicks(broken); len(picks) != 1 || !strings.HasPrefix(picks[0].Key, "invalid:") {
+		t.Errorf("endpointNodePicks(corrupt) = %v, want explicit invalid selection", picks)
 	}
 	empty := &store.Endpoint{ID: 1, NodePicks: ""}
 	if picks := srv.endpointNodePicks(empty); picks != nil {

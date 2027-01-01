@@ -12,12 +12,11 @@ import (
 // can still attribute past events to the deleted account.
 //
 // Keep in sync with multiTenantTables in multi_tenant.go (minus audit_logs)
-// plus user_quotas and user_xray_instances, which are per-user by primary
+// plus user_quotas, which is per-user by primary
 // key rather than by a user_id column.
 var userDataTables = []string{
 	"endpoints",
 	"airports",
-	"self_hosted_nodes",
 	"nodes",
 	"node_blocks",
 	"node_overrides",
@@ -36,7 +35,7 @@ var userDataTables = []string{
 // DeleteUserCascade removes a user row together with every per-user
 // resource row owned by that user, in one transaction. Tables that carry
 // a user_id column are cleaned by `DELETE ... WHERE user_id = ?`; the
-// quota row and the Xray instance row are keyed by user_id directly.
+// quota row is keyed by user_id directly.
 //
 // audit_logs are intentionally preserved (see userDataTables comment).
 //
@@ -53,6 +52,14 @@ func (s *Store) DeleteUserCascade(userID int64) error {
 		return fmt.Errorf("begin delete-user tx: %w", err)
 	}
 	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE airport_node_origins SET active = 0 WHERE airport_id IN (SELECT id FROM airports WHERE user_id = ?)`, userID); err != nil {
+		return fmt.Errorf("withdraw deleted user's airport contributions: %w", err)
+	}
+	for _, table := range []string{"name_slots", "node_reference_issues", "shared_legacy_node_refs"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+	}
 
 	for _, table := range userDataTables {
 		stmt := fmt.Sprintf(`DELETE FROM %s WHERE user_id = ?`, table)
@@ -66,7 +73,7 @@ func (s *Store) DeleteUserCascade(userID int64) error {
 		}
 	}
 
-	for _, table := range []string{"user_quotas", "user_xray_instances"} {
+	for _, table := range []string{"user_quotas"} {
 		stmt := fmt.Sprintf(`DELETE FROM %s WHERE user_id = ?`, table)
 		if _, err := tx.Exec(stmt, userID); err != nil {
 			if strings.Contains(err.Error(), "no such table") {
@@ -83,5 +90,6 @@ func (s *Store) DeleteUserCascade(userID int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit delete-user tx: %w", err)
 	}
+	s.sharedCatalogVersion.Add(1)
 	return nil
 }

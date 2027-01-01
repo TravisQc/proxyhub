@@ -75,6 +75,9 @@ func (s *Store) GetLatestDetectionResults(nodeKeys []string) (map[string][]Detec
 
 // GetLatestDetectionResultsForUser queries only one tenant's detection history.
 func (s *Store) GetLatestDetectionResultsForUser(userID int64, nodeKeys []string) (map[string][]DetectionResultView, error) {
+	if hasSharedNodeIDs(nodeKeys) {
+		return s.latestMixedDetectionResults(userID, nodeKeys)
+	}
 	result := make(map[string][]DetectionResultView)
 	if len(nodeKeys) == 0 {
 		return result, nil
@@ -155,6 +158,26 @@ func (s *Store) SaveDetectionResults(results []detection.Result, nodeName, nodeS
 
 // SaveDetectionResultsForUser stores detection results in the node owner's tenant.
 func (s *Store) SaveDetectionResultsForUser(userID int64, results []detection.Result, nodeName, nodeSource string) error {
+	if len(results) > 0 {
+		var legacy []detection.Result
+		for _, r := range results {
+			if !isSharedNodeID(r.NodeKey) {
+				legacy = append(legacy, r)
+				continue
+			}
+			started, finished, version, valid := sharedMeasurementMetadata(r.StartedAt, r.CheckedAt, r.OptionsVersion)
+			if !valid {
+				continue
+			}
+			view := DetectionResultView{TargetName: r.TargetName, Available: r.Available, Latency: r.Latency, Error: r.Error, CheckedAt: started, Level: r.Level, Region: r.Region}
+			if err := s.SaveSharedNodeFact(r.NodeKey, "target:"+r.TargetName, version, started, finished, view); err != nil {
+				return err
+			}
+		}
+		if len(legacy) != len(results) {
+			return s.SaveDetectionResultsForUser(userID, legacy, nodeName, nodeSource)
+		}
+	}
 	if len(results) == 0 {
 		return nil
 	}
@@ -214,6 +237,21 @@ func (s *Store) SaveTestResult(nodeKey, nodeName, nodeSource string, result dete
 
 // SaveTestResultForUser stores a single-node result in the node owner's tenant.
 func (s *Store) SaveTestResultForUser(userID int64, nodeKey, nodeName, nodeSource string, result detection.TestResult) error {
+	if isSharedNodeID(nodeKey) {
+		if result.Retryable {
+			return nil
+		}
+		started, finished, version, valid := sharedMeasurementMetadata(result.StartedAt, result.CheckedAt, result.OptionsVersion)
+		if !valid {
+			return nil
+		}
+		target := "connectivity"
+		if result.Mode == "bandwidth" {
+			target = "bandwidth"
+		}
+		view := DetectionResultView{TargetName: target, Available: result.Available, Latency: result.Latency, Error: result.Error, CheckedAt: started, DownMbps: result.DownMbps, UpMbps: result.UpMbps}
+		return s.SaveSharedNodeFact(nodeKey, "test:"+result.Mode, version, started, finished, view)
+	}
 	available := 0
 	if result.Available {
 		available = 1

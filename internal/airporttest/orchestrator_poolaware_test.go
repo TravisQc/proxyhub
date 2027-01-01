@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
@@ -202,10 +203,10 @@ func TestRunTestWithPool_PoolEmpty_URLReachable(t *testing.T) {
 	}
 }
 
-// TestRunTestWithPool_UpsertPassesAirportOwner 池空补救的 upsert 必须透传机场
+// TestRunTestWithPool_CommitUsesAirportIDAndRevision 池空补救的 upsert 必须透传机场
 // 归一属主(issue #143 跨用户隔离):分片 upsert 按 (机场名, 属主) 双重限定,
 // 属主缺失会让同名机场的另一用户节点被误标 stale/误清理。
-func TestRunTestWithPool_UpsertPassesAirportOwner(t *testing.T) {
+func TestRunTestWithPool_CommitUsesAirportIDAndRevision(t *testing.T) {
 	store := NewFakeStore(t)
 	store.AirportUserID = 7
 	checker := &FakeHealthChecker{}
@@ -232,11 +233,11 @@ func TestRunTestWithPool_UpsertPassesAirportOwner(t *testing.T) {
 	if !mockPoolOps.UpsertCalled {
 		t.Fatal("expected pool upsert to be called for empty pool + URL reachable")
 	}
-	if mockPoolOps.UpsertUserID != 7 {
-		t.Errorf("upsert userID = %d, want airport owner 7", mockPoolOps.UpsertUserID)
+	if mockPoolOps.UpsertAirportID != run.AirportID || mockPoolOps.UpsertRevision != 1 {
+		t.Errorf("upsert userID = %d, want shared identity without owner", mockPoolOps.UpsertAirportID)
 	}
-	if len(writer.Updates) != 1 || writer.Updates[0].UserID != 7 {
-		t.Errorf("writeback = %+v, want airport owner 7", writer.Updates)
+	if len(writer.Updates) != 1 || writer.Updates[0].UserID != 0 {
+		t.Errorf("writeback = %+v, want shared identity without owner", writer.Updates)
 	}
 }
 
@@ -302,23 +303,20 @@ type MockPoolOperations struct {
 	UpsertCalled  bool
 	UpsertedNodes []*subscription.Node
 	// UpsertUserID 记录 UpsertAirportNodes 收到的属主(隔离透传断言,issue #143)。
-	UpsertUserID int64
+	UpsertAirportID int64
+	UpsertRevision  int64
 }
 
-func (m *MockPoolOperations) LoadPoolBySource(userID int64, source string) ([]*subscription.Node, error) {
-	var result []*subscription.Node
-	for _, n := range m.ExistingPool {
-		if n.UserID == userID && n.Source == source && !n.Stale {
-			result = append(result, n)
-		}
-	}
-	return result, nil
+func (m *MockPoolOperations) LoadPoolByAirport(airportID int64) ([]*subscription.Node, error) {
+	return m.ExistingPool, nil
 }
 
-func (m *MockPoolOperations) UpsertAirportNodes(_ context.Context, airportName string, userID int64, nodes []*subscription.Node) error {
+func (m *MockPoolOperations) CommitAirportNodes(_ context.Context, airport *store.Airport, nodes []*subscription.Node) error {
 	m.UpsertCalled = true
-	m.UpsertUserID = userID
+	m.UpsertAirportID = airport.ID
+	m.UpsertRevision = airport.Revision
 	m.UpsertedNodes = nodes
+	m.ExistingPool = nodes
 	return nil
 }
 

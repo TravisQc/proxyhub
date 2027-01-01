@@ -15,6 +15,8 @@ import (
 
 // Detector 节点解锁检测服务(两级:TCP 快筛 + 真实代理请求)
 type Detector struct {
+	customFactories uint8
+	coordinator     *Coordinator
 	nodeConcurrency int           // 节点级并发数
 	tcpTimeout      time.Duration // TCP 快筛超时
 	requestTimeout  time.Duration // 真实代理请求超时
@@ -32,7 +34,8 @@ type Detector struct {
 
 	// directDialerCache 按配置记忆化直连拨号器(配置相同复用,变才重建;
 	// 并发安全)。避免每次检测都 net.Interfaces + probe + 新建 DoH transport。
-	directDialerCache DirectDialerCache
+	directDialerCache       DirectDialerCache
+	sharedDirectDialerCache *DirectDialerCache
 
 	// stabilityProbeFactory 为一次体检构造稳定性探测器(默认经 mihomo 会话请求 generate_204)。
 	// 用工厂而非固定实现:每场体检独立会话,且测试可注入假探测器(不触真实网络)。
@@ -127,6 +130,9 @@ func (d *Detector) directDialer() (*DirectDialer, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
+	if d.sharedDirectDialerCache != nil {
+		return d.sharedDirectDialerCache.Get(cfg)
+	}
 	return d.directDialerCache.Get(cfg)
 }
 
@@ -156,7 +162,7 @@ func (d *Detector) ProxyHTTPClient(node *subscription.Node, timeout time.Duratio
 		return nil, fmt.Errorf("create proxy adapter: %w", err)
 	}
 	return &http.Client{
-		Transport: &http.Transport{DialContext: adapter.DialContext},
+		Transport: d.probeTransport(&http.Transport{DialContext: adapter.DialContext}),
 		Timeout:   timeout,
 	}, nil
 }
@@ -164,21 +170,25 @@ func (d *Detector) ProxyHTTPClient(node *subscription.Node, timeout time.Duratio
 // SetStabilityProbeFactory 覆盖稳定性探测器工厂(测试用:注入假探测器绕过真实网络)。
 func (d *Detector) SetStabilityProbeFactory(factory func(*subscription.Node) (StabilityProbe, error)) {
 	d.stabilityProbeFactory = factory
+	d.customFactories |= customStability
 }
 
 // SetRegionSpeedProbeFactory 覆盖多地域测速器工厂(测试用:注入假探测器绕过真实网络)。
 func (d *Detector) SetRegionSpeedProbeFactory(factory func(*subscription.Node) (RegionSpeedProbe, error)) {
 	d.regionSpeedProbeFactory = factory
+	d.customFactories |= customRegionSpeed
 }
 
 // SetUnlockProbeFactory 覆盖解锁探测器工厂(测试用:注入假探测器绕过真实网络)。
 func (d *Detector) SetUnlockProbeFactory(factory func(*subscription.Node) (UnlockProbe, error)) {
 	d.unlockProbeFactory = factory
+	d.customFactories |= customUnlock
 }
 
 // SetEgressProbeFactory 覆盖出网信息探测器工厂(测试用:注入假探测器绕过真实网络)。
 func (d *Detector) SetEgressProbeFactory(factory func(*subscription.Node) (EgressProbe, error)) {
 	d.egressProbeFactory = factory
+	d.customFactories |= customEgress
 }
 
 // resolveBandwidthConfig 取带宽配置:有 provider 用之,否则用默认
@@ -227,9 +237,13 @@ loop:
 }
 
 // detectNode 检测单个节点对所有目标(串行,复用 adapter)
-func (d *Detector) detectNode(ctx context.Context, node *subscription.Node, targets []Target) []Result {
+func (d *Detector) detectNodeRaw(ctx context.Context, node *subscription.Node, targets []Target) []Result {
 	// 第一级:TCP 快筛(UDP 协议如 hysteria/hysteria2/tuic/wireguard 跳过 TCP 探测,直接走 mihomo 代理)
-	if !IsUDPProtocol(node.Type) && !d.tcpQuickCheck(ctx, node) {
+	var tcpErr error
+	if !IsUDPProtocol(node.Type) {
+		tcpErr = d.tcpQuickCheckErr(ctx, node)
+	}
+	if tcpErr != nil {
 		// TCP 不通,所有目标标记为不可用
 		results := make([]Result, len(targets))
 		for i, t := range targets {
@@ -239,6 +253,10 @@ func (d *Detector) detectNode(ctx context.Context, node *subscription.Node, targ
 				Available:  false,
 				Latency:    0,
 				Error:      "TCP connection failed",
+			}
+			if ProbeDeferred(tcpErr) {
+				results[i].Retryable = true
+				results[i].Error = tcpErr.Error()
 			}
 		}
 		return results
@@ -292,6 +310,11 @@ func (d *Detector) tcpQuickCheck(ctx context.Context, node *subscription.Node) b
 // 直连出口开启时经直连拨号器(DoH 解析 + 绑物理网卡,TUN 共存下结果可信);
 // 否则用系统 dialer(现状行为)。
 func (d *Detector) tcpQuickCheckErr(ctx context.Context, node *subscription.Node) error {
+	release, err := d.probeCoordinator().Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, d.tcpTimeout)
 	defer cancel()
 
@@ -334,7 +357,7 @@ func (d *Detector) detectTarget(ctx context.Context, proxyAdapter *ProxyAdapter,
 		ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 		defer cancel()
 		client := &http.Client{
-			Transport: &http.Transport{DialContext: proxyAdapter.DialContext},
+			Transport: d.probeTransport(&http.Transport{DialContext: proxyAdapter.DialContext}),
 			Timeout:   d.requestTimeout,
 		}
 		return checker(ctx, client, node, target)
@@ -388,7 +411,7 @@ var connectivityTarget = Target{
 // mode="quick":仅 TCP 快筛 + 测延迟;mode="real":构 mihomo adapter 经代理请求 connectivity 目标;
 // mode="bandwidth":流式带宽测试(固定时长采样,见 bandwidth_stream.go,无采样回调);
 // mode="speedtest":快速测速(基准下行 + 保留上行,见 speedtest.go)。
-func (d *Detector) TestNode(ctx context.Context, node *subscription.Node, mode string) TestResult {
+func (d *Detector) TestNodeRaw(ctx context.Context, node *subscription.Node, mode string) TestResult {
 	switch mode {
 	case "bandwidth":
 		return d.TestBandwidthStream(ctx, node, nil)
@@ -474,7 +497,7 @@ func (d *Detector) testReal(ctx context.Context, node *subscription.Node) TestRe
 // 节点若自身显式声明 Insecure(skip-cert-verify: true / insecure=1),与即时测试/订阅透传一致
 // 遵循节点自身的代理层证书策略;未声明时由 generator.ClashProxy 严格剥离所有 skip-cert-verify 变体,
 // 强制校验代理端 TLS 证书。发往 testURL 的目标请求始终强制验证 TLS 证书。
-func (d *Detector) TestHealthTarget(ctx context.Context, node *subscription.Node, testURL string) TestResult {
+func (d *Detector) TestHealthTargetRaw(ctx context.Context, node *subscription.Node, testURL string) TestResult {
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
 	adapter, err := d.newProxyAdapter(node)

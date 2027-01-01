@@ -13,7 +13,15 @@
         <el-descriptions-item label="TLS">{{ node.tls ? '是' : '否' }}</el-descriptions-item>
         <el-descriptions-item label="SNI">{{ node.sni || '—' }}</el-descriptions-item>
         <el-descriptions-item label="地区">{{ node.region || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="来源">{{ node.source }}</el-descriptions-item>
+        <el-descriptions-item label="本人来源">{{
+          node.source === 'shared' ? '共享来源' : node.source
+        }}</el-descriptions-item>
+        <el-descriptions-item label="有效来源数">{{
+          node.origin_count ?? '—'
+        }}</el-descriptions-item>
+        <el-descriptions-item label="共享状态">{{
+          node.global_disabled ? '全站禁用' : node.stale ? '已下架' : '在架'
+        }}</el-descriptions-item>
         <el-descriptions-item label="延迟">
           <span class="num">{{ latencyText(node) }}</span>
         </el-descriptions-item>

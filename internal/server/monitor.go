@@ -21,11 +21,15 @@ func (s *Server) MonitorTargets() []nodemon.Target {
 	}
 
 	var out []nodemon.Target
-	// 追加 userID=0 未归属桶(历史数据/单管理员场景,见 node.UserID 注释)
-	userIDs := make([]int64, 0, len(users)+1)
-	userIDs = append(userIDs, 0)
+	userIDs := make([]int64, 0, len(users))
+	if len(users) == 0 {
+		// Pre-initialization fixtures may still contain unowned private endpoints.
+		userIDs = append(userIDs, 0)
+	}
 	for _, u := range users {
-		userIDs = append(userIDs, u.ID)
+		if !u.Disabled() {
+			userIDs = append(userIDs, u.ID)
+		}
 	}
 
 	for _, uid := range userIDs {
@@ -65,7 +69,7 @@ func (s *Server) slotModeMonitorNodes(userID int64) []*subscription.Node {
 	if err != nil || len(slots) == 0 {
 		return nil
 	}
-	pool := s.mergeSelfHosted(s.nodes.NodesForUser(userID), userID)
+	pool := s.personalNodeView(s.nodes.NodesForUser(userID), userID)
 	var nodes []*subscription.Node
 	for _, n := range pool {
 		if _, ok := slots[n.NodeKey()]; ok {

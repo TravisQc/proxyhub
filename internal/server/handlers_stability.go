@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/taliove/proxyhub/internal/detection"
-	"github.com/taliove/proxyhub/internal/subscription"
 )
 
 // 本文件是"出网+稳定性"检查(动作2)的 HTTP 入口:批量形态(任务化,作用于勾选集)
@@ -35,29 +33,12 @@ func (s *Server) handleBatchStability(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// node_keys 为空时对本人池全部节点检查
-	pool := s.nodes.NodesForUser(effUID)
-	nodeKeys := req.NodeKeys
-	scope := "selected"
-	if len(nodeKeys) == 0 {
-		scope = "all"
-		for _, n := range pool {
-			nodeKeys = append(nodeKeys, n.NodeKey())
-		}
+	nodeKeys, nodes, scope, selected := s.selectedProbeNodes(w, r, req.NodeKeys)
+	if !selected {
+		return
 	}
 
-	// 收集活节点(含凭证,限本人池)
-	var nodes []*subscription.Node
-	for _, nk := range nodeKeys {
-		for _, n := range pool {
-			if n.NodeKey() == nk {
-				nodes = append(nodes, n)
-				break
-			}
-		}
-	}
-
-	key, err := s.batchStabilityJobs.StartFor(effUID, nodeKeys, nodes, scope)
+	key, err := s.batchStabilityJobs.StartRequestFor(r.Context(), effUID, nodeKeys, nodes, scope)
 	if err != nil {
 		s.logger.Error("start batch stability failed", "error", err)
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error()})
@@ -161,22 +142,13 @@ func (s *Server) handleNodeStabilityStream(w http.ResponseWriter, r *http.Reques
 
 	q := r.URL.Query()
 	nodeKey := q.Get("node_key")
-	var selfNodeID int64
-	if v := q.Get("self_node_id"); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			http.Error(w, "invalid self_node_id", http.StatusBadRequest)
-			return
-		}
-		selfNodeID = id
-	}
 
 	userScope, ok := s.mustUserScope(w, r)
 	if !ok {
 		return
 	}
 	effUID := EffectiveUserID(userScope)
-	node := s.resolveTestNode(effUID, selfNodeID, nodeKey)
+	node := s.resolveTestNode(effUID, nodeKey)
 	if node == nil {
 		http.NotFound(w, r)
 		return
@@ -212,9 +184,12 @@ func (s *Server) handleNodeStabilityStream(w http.ResponseWriter, r *http.Reques
 	// 任务按属主分片(多租户):同节点不同用户各自单实例。
 	var sub *detection.ExamSubscription
 	if q.Get("force") == "1" {
-		sub = s.stabilityExamJobs.OpenForceFor(effUID, node.NodeKey(), node)
+		if !s.requireSuperAdmin(w, r) {
+			return
+		}
+		sub = s.stabilityExamJobs.OpenForceRequestFor(r.Context(), effUID, node.NodeKey(), node)
 	} else {
-		sub = s.stabilityExamJobs.OpenFor(effUID, node.NodeKey(), node)
+		sub = s.stabilityExamJobs.OpenRequestFor(r.Context(), effUID, node.NodeKey(), node)
 	}
 	defer sub.Close()
 
@@ -241,6 +216,9 @@ func (s *Server) handleNodeStabilityStream(w http.ResponseWriter, r *http.Reques
 
 // handleNodeStabilityCancel 取消某节点的进行中"出网+稳定性"检查:不落历史。无进行中任务返回 409。
 func (s *Server) handleNodeStabilityCancel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSuperAdmin(w, r) {
+		return
+	}
 	if s.detectionService == nil || s.stabilityExamJobs == nil {
 		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "detection service not initialized"})
 		return
@@ -253,7 +231,7 @@ func (s *Server) handleNodeStabilityCancel(w http.ResponseWriter, r *http.Reques
 	effUID := EffectiveUserID(userScope)
 	nodeKey := s.resolveExamNodeKey(effUID, r)
 	if nodeKey == "" {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "missing node_key or self_node_id"})
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "node_key is required"})
 		return
 	}
 

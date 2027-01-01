@@ -16,6 +16,8 @@ type LineFailure struct {
 
 // ParseResult contains parsing statistics.
 type ParseResult struct {
+	// ValidSnapshot distinguishes an accepted empty snapshot from invalid input.
+	ValidSnapshot bool
 	Nodes         []*Node
 	TotalLines    int
 	ParseFailures int
@@ -27,13 +29,17 @@ type ParseResult struct {
 	Hosts map[string]string
 }
 
-// DedupeByNodeKey 行内去重(手动机场粘贴导入):同 NodeKey 后条覆盖前条,
-// 沿用 NodeKey upsert 语义,不发明新规则。返回新切片,不修改入参。
+// DedupeByNodeKey retains the legacy name while deduplicating full connections.
+// An invalid connection is retained for validation, never merged by address.
 func DedupeByNodeKey(nodes []*Node) []*Node {
 	index := make(map[string]int, len(nodes))
 	out := make([]*Node, 0, len(nodes))
 	for _, n := range nodes {
-		key := n.NodeKey()
+		key, err := ConnectionFingerprint(n)
+		if err != nil {
+			out = append(out, n)
+			continue
+		}
 		if i, dup := index[key]; dup {
 			out[i] = n // 后条覆盖前条(保留后条位置)
 			continue
@@ -89,6 +95,7 @@ func ParseWithStats(content, source string) *ParseResult {
 		node.RawLink = line
 		result.Nodes = append(result.Nodes, node)
 	}
+	result.ValidSnapshot = len(result.Nodes) > 0 || result.ParseFailures == 0
 
 	return result
 }

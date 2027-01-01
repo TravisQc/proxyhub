@@ -40,9 +40,7 @@ describe('admin users API', () => {
       username: 'alice',
       password: 'p@ss',
       max_airports: 5,
-      max_endpoints: 10,
-      xray_port_start: 20000,
-      xray_port_end: 20010
+      max_endpoints: 10
     }
     await createUser(payload)
     // skipErrorToast: the view localizes create failures itself
@@ -54,9 +52,7 @@ describe('admin users API', () => {
     const payload = {
       role: 'user',
       max_airports: 3,
-      max_endpoints: 6,
-      xray_port_start: 21000,
-      xray_port_end: 21010
+      max_endpoints: 6
     }
     await updateUser(7, payload)
     expect(client.put).toHaveBeenCalledWith('/admin/users/7', payload)

@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/taliove/proxyhub/internal/store"
 )
 
 // issue #83:节点收藏 API(POST /api/nodes/{nodeKey}/favorite)+ 列表视图 favorite 标记。
@@ -51,20 +49,11 @@ func listNodeFavorites(t *testing.T, h http.Handler, cookie *http.Cookie) map[st
 }
 
 func TestNodeFavoriteAPI_ToggleAndListMarking(t *testing.T) {
-	srv, st := newTestServer(t, nodeMgmtNodes())
+	srv, _ := newTestServer(t, nodeMgmtNodes())
 	h := srv.Handler()
 	cookie := authCookie(t, h)
 
-	// 自建节点以库为权威(serve-time 合并),先落库与池同身份的自建行,
-	// 否则列表里看不到"自建美国"(mergeSelfHosted 丢弃池内自建、按库重建)。
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name: "自建美国", Protocol: "trojan", Server: "3.3.3.3", Port: 443,
-		Password: "p", TLS: true, Enabled: true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
-
-	// 机场节点与自建节点均可收藏
+	// 共享节点可按个人偏好收藏
 	if code := postNodeFavorite(t, h, cookie, "1.1.1.1:8388", true); code != http.StatusOK {
 		t.Fatalf("favorite airport node status = %d, want 200", code)
 	}

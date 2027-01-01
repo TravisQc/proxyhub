@@ -9,10 +9,15 @@
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
     @open="onOpen"
   >
+    <el-alert
+      v-if="endpoint?.picks_error"
+      type="warning"
+      :closable="false"
+      title="精选配置失效，当前继续限制为原范围。请重新选择节点后保存。"
+    />
     <div class="picks-toolbar">
       <el-radio-group v-model="tab" size="small">
         <el-radio-button label="all">全部</el-radio-button>
-        <el-radio-button label="self">自建节点</el-radio-button>
         <el-radio-button label="fav">已收藏</el-radio-button>
       </el-radio-group>
       <el-input v-model="keyword" clearable placeholder="搜索名称 / 来源 / 地区" />
@@ -169,7 +174,7 @@ const onOpen = async () => {
     const data = await client.get<unknown, NodePage>('/nodes', {
       params: { page: 1, page_size: POOL_FETCH_SIZE }
     })
-    pool.value = data.nodes || []
+    pool.value = (data.nodes || []).map((n) => ({ ...n, node_key: n.node_id || n.node_key }))
   } finally {
     loading.value = false
   }
@@ -209,6 +214,10 @@ const save = async () => {
   if (props.endpoint == null) {
     emit('confirm', normalizedPicks())
     emit('update:modelValue', false)
+    return
+  }
+  if (props.endpoint.picks_error && selected.value.length === 0) {
+    ElMessage.warning('请先重新选择节点，失效精选不能直接保存为全量')
     return
   }
   saving.value = true

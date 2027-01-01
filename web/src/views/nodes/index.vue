@@ -4,15 +4,35 @@
       <span v-if="lastUpdate" class="muted">最后更新：{{ formatTime(lastUpdate) }}</span>
       <span v-if="latencyRunning" class="muted num">
         测延迟 {{ latencyCompleted }}/{{ latencyTotal }}
-        <el-button link type="warning" size="small" @click="cancelLatency">取消</el-button>
+        <el-button link type="warning" size="small" @click="cancelLatency">停止查看</el-button>
       </span>
-      <el-button v-else :disabled="filtered.length === 0" @click="testAllFilteredLatency">
+      <el-button
+        v-else-if="auth.isSuperAdmin"
+        :disabled="filtered.length === 0"
+        @click="testAllFilteredLatency"
+      >
         测试全部延迟
       </el-button>
-      <el-button @click="openImport">一键导入</el-button>
-      <el-button type="primary" @click="openAddSelf">添加自建节点</el-button>
     </PageHeader>
 
+    <el-alert
+      v-if="referenceIssues.length"
+      type="warning"
+      :closable="false"
+      class="reference-issues"
+    >
+      <template #title>有 {{ referenceIssues.length }} 项个人节点引用需要修复</template>
+      <div v-for="(issue, i) in referenceIssues" :key="i">
+        {{ issue.kind }} · {{ issue.legacy_key }}：{{ issue.reason }}
+      </div>
+      <div>失效精选、槽位和机场限制会继续保留，修复前不会扩大订阅范围。</div>
+    </el-alert>
+    <el-alert
+      type="info"
+      :closable="false"
+      title="检测结果与来源数量全站共享；收藏、屏蔽、名称和槽位仅影响本人。"
+      class="reference-issues"
+    />
     <el-card>
       <!-- 名称槽位(ADR 0047 / issue #98):用户级统一命名层,综合管理中 -->
       <SlotSection ref="slotSection" :nodes="unifiedRows" @changed="loadPool" />
@@ -34,7 +54,6 @@
         :tag-options="tagOptions"
         :unlock-targets="unlockTargets"
         :detecting="detecting"
-        :self-count="selfCount"
         :favorite-count="favoriteCount"
         @cancel-detect="cancelDetection"
       />
@@ -44,6 +63,7 @@
         :count="effectiveSelection.length"
         :blockable-count="selectableSelection.length"
         :actions="batchActions"
+        :super-admin="auth.isSuperAdmin"
         @block="blockSelected"
         @unblock="unblockSelected"
         @start="onBatchStart"
@@ -73,6 +93,7 @@
         :testing-latency-keys="testingLatencyKeys"
         :slot-keys="slotKeysSet"
         :has-active-filter="isActiveCriteria(criteria)"
+        :super-admin="auth.isSuperAdmin"
         @selection-change="onSelectionChange"
         @sort-change="onSortChange"
         @page-change="setPage"
@@ -81,9 +102,7 @@
         @toggle-favorite="toggleFavorite"
         @edit-override="openOverride"
         @assign-slot="openAssignSlot"
-        @edit-self="openEditSelf"
-        @toggle-self="onToggleSelf"
-        @delete-self="onDeleteSelf"
+        @toggle-global-disabled="toggleGlobalDisabled"
         @block="blockNode"
         @unblock="unblockNode"
         @refresh-name="refreshNameOne"
@@ -109,14 +128,6 @@
         @done="reload"
       />
       <PurgeAirportDialog ref="purgeDialog" @done="reload" />
-      <SelfNodeFormDialog
-        v-model="selfDialogVisible"
-        v-model:form="selfForm"
-        :edit-mode="selfEditMode"
-        :submitting="selfSubmitting"
-        @submit="submitSelfForm"
-      />
-      <SelfNodeImportDialog v-model="importDialogVisible" @imported="onImported" />
       <NodeStabilityDialog ref="stabilityDialog" />
       <NodeExamDialog ref="examDialog" />
       <QRCodeDialog
@@ -147,8 +158,6 @@ import SlotSection from './components/SlotSection.vue'
 import SourceBlockDialog from './components/SourceBlockDialog.vue'
 import CleanupDialog from './components/CleanupDialog.vue'
 import PurgeAirportDialog from './components/PurgeAirportDialog.vue'
-import SelfNodeFormDialog from './components/SelfNodeFormDialog.vue'
-import SelfNodeImportDialog from './components/SelfNodeImportDialog.vue'
 import { useNodePool } from './composables/useNodePool'
 import { useNodeQuery } from './composables/useNodeQuery'
 import { useNodeUrlState } from './composables/useNodeUrlState'
@@ -156,21 +165,31 @@ import { useNodeBatch } from './composables/useNodeBatch'
 import { useNodeBatchActions } from './composables/useNodeBatchActions'
 import { useSingleLatencyTest } from './composables/useBatchLatency'
 import { useSelectAllFiltered } from './composables/useSelectAllFiltered'
-import { useSelfNodeForm } from './composables/useSelfNodeForm'
-import { useSelfNodes } from './composables/useSelfNodes'
 import { useExamSummaries } from './composables/useExamSummaries'
 import { useRunningExams } from './composables/useRunningExams'
-import { buildUnifiedRows, selfNodeIndex, type UnifiedNode } from './selfmerge'
+import type { Node as UnifiedNode } from '@/types'
+import client from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import { applyFavoriteOverrides, useNodeFavorites } from './composables/useNodeFavorites'
 import { tagsOf, unlockTargetsOf } from './nodecells'
-import { formatTime, isSelfHosted, SELF_HOSTED } from './utils'
+import { formatTime } from './utils'
 import { isActiveCriteria } from './predicates'
 import { copyNodeLink, getNodeShareLink } from '@/composables/useNodeShare'
 
 const router = useRouter()
 const route = useRoute()
+const auth = useAuthStore()
+const referenceIssues = ref<{ kind: string; legacy_key: string; reason: string }[]>([])
+const toggleGlobalDisabled = async (row: UnifiedNode) => {
+  if (!auth.isSuperAdmin) return
+  await client.put(
+    '/shared-nodes/' + encodeURIComponent(row.node_id || row.node_key) + '/disabled',
+    { disabled: !row.global_disabled }
+  )
+  await reload()
+}
 
-// 数据源:节点池(机场 + 已启用自建)+ 自建全量(含禁用)。
+// 数据源:共享节点事实叠加当前用户的个人注解。
 const {
   nodes: poolNodes,
   regions,
@@ -181,29 +200,21 @@ const {
   loadRegions,
   loadAirportSources
 } = useNodePool()
-const {
-  nodes: selfNodes,
-  load: loadSelf,
-  save: saveSelf,
-  toggleNode: toggleSelf,
-  deleteNode: deleteSelf
-} = useSelfNodes()
 
 const reload = async () => {
-  await Promise.all([loadPool(), loadSelf()])
+  await loadPool()
+  const data = await client.get<unknown, { items: typeof referenceIssues.value }>(
+    '/node-reference-issues'
+  )
+  referenceIssues.value = data.items || []
   resetOverrides() // 池已以服务端值重建，丢弃收藏乐观覆盖（issue #83）
 }
 
 const { favoriteOverrides, toggleFavorite, resetOverrides } = useNodeFavorites()
 
 const unifiedRows = computed<UnifiedNode[]>(() =>
-  applyFavoriteOverrides(
-    buildUnifiedRows(poolNodes.value, selfNodes.value),
-    favoriteOverrides.value
-  )
+  applyFavoriteOverrides(poolNodes.value, favoriteOverrides.value)
 )
-const selfIndex = computed(() => selfNodeIndex(selfNodes.value))
-const selfCount = computed(() => unifiedRows.value.filter(isSelfHosted).length)
 const favoriteCount = computed(() => unifiedRows.value.filter((n) => n.favorite).length)
 const tagOptions = computed(() => tagsOf(unifiedRows.value))
 const unlockTargets = computed(() => unlockTargetsOf(unifiedRows.value))
@@ -262,8 +273,8 @@ const purgeDialog = ref<InstanceType<typeof PurgeAirportDialog> | null>(null)
 const onMoreCommand = (cmd: string) => {
   if (cmd === 'refresh-names') refreshNamesSelected()
   else if (cmd === 'block-source') sourceBlockDialog.value?.open()
-  else if (cmd === 'purge-airport') purgeDialog.value?.open()
-  else if (cmd === 'cleanup') cleanupDialog.value?.open()
+  else if (cmd === 'purge-airport' && auth.isSuperAdmin) purgeDialog.value?.open()
+  else if (cmd === 'cleanup' && auth.isSuperAdmin) cleanupDialog.value?.open()
 }
 
 const detailVisible = ref(false)
@@ -283,15 +294,14 @@ const slotSection = ref<InstanceType<typeof SlotSection> | null>(null)
 const slotKeysSet = computed(() => slotSection.value?.slotKeys ?? new Set<string>())
 const openAssignSlot = (row: UnifiedNode) => slotSection.value?.openAssign(row)
 
-// 单节点检查:自建按 self_node_id、机场按 node_key(与后端 handleTestNode/resolveTestNode 一致)。
+// 单节点检查始终提交稳定节点身份。
 const stabilityDialog = ref<InstanceType<typeof NodeStabilityDialog> | null>(null)
 const examDialog = ref<InstanceType<typeof NodeExamDialog> | null>(null)
 const qrDialog = ref<InstanceType<typeof QRCodeDialog> | null>(null)
 const qrDialogVisible = ref(false)
 const { testingLatencyKeys, testLatencyOne } = useSingleLatencyTest(reload)
 
-const testTarget = (row: UnifiedNode) =>
-  row.self_node_id != null ? { self_node_id: row.self_node_id } : { node_key: row.node_key }
+const testTarget = (row: UnifiedNode) => ({ node_key: row.node_id || row.node_key })
 
 // 行内/抽屉单节点检查:主入口 latency = 测延迟;其余高级动作无测速。
 const runNodeAction = (row: UnifiedNode, cmd: TestCommand) => {
@@ -315,35 +325,6 @@ const runNodeAction = (row: UnifiedNode, cmd: TestCommand) => {
 const runTest = runNodeAction
 const onNodeAction = runNodeAction
 
-// 自建节点管理:添加 / 导入 / 编辑对话框状态机(启停 / 删除仍在下方,直走 useSelfNodes)。
-const {
-  selfDialogVisible,
-  selfEditMode,
-  selfForm,
-  selfSubmitting,
-  importDialogVisible,
-  openAddSelf,
-  openEditSelf,
-  submitSelfForm,
-  openImport,
-  onImported
-} = useSelfNodeForm({ selfIndex, saveSelf, reloadPool: loadPool })
-
-const onToggleSelf = async (row: UnifiedNode) => {
-  if (row.self_node_id == null) return
-  const sn = selfIndex.value.get(row.self_node_id)
-  if (!sn) return
-  await toggleSelf(sn)
-  await loadPool()
-}
-const onDeleteSelf = async (row: UnifiedNode) => {
-  if (row.self_node_id == null) return
-  const sn = selfIndex.value.get(row.self_node_id)
-  if (!sn) return
-  await deleteSelf(sn)
-  await loadPool()
-}
-
 // 节点分享:复制链接与二维码
 const copyNodeShareLink = async (node: UnifiedNode) => {
   await copyNodeLink(node)
@@ -360,10 +341,9 @@ const showNodeQR = async (node: UnifiedNode) => {
 // URL 状态同步:筛选条件与详情抽屉双向绑定到 query。
 const { restoreFromUrl } = useNodeUrlState(criteria, detailVisible, detailNodeKey)
 
-// 深链:从 URL 恢复筛选条件(替代旧的手动处理);兼容旧的 ?tab=self -> 自建。
+// 深链:从 URL 恢复本人筛选条件。
 onMounted(async () => {
   restoreFromUrl()
-  if (route.query.tab === 'self') criteria.source = SELF_HOSTED
   if (route.query.tab) router.replace({ query: { ...route.query, tab: undefined } })
 
   loadRegions()
@@ -379,6 +359,9 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.reference-issues {
+  margin-bottom: var(--ph-space-3);
+}
 .muted {
   color: var(--ph-text-secondary);
   font-size: var(--ph-text-sm);

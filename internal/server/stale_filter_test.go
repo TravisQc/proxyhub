@@ -12,7 +12,8 @@ func TestFilterStaleNodes(t *testing.T) {
 		{Name: "在架1", Server: "1.1.1.1", Port: 1, Source: "机场A", Stale: false},
 		{Name: "已下架", Server: "2.2.2.2", Port: 2, Source: "机场A", Stale: true},
 		{Name: "在架2", Server: "3.3.3.3", Port: 3, Source: "机场A", Stale: false},
-		{Name: "自建", Server: "4.4.4.4", Port: 4, Source: subscription.SourceSelfHosted, Stale: false},
+		{Name: "手动", Server: "manual.example.com", Port: 4, Source: "shared", Stale: false},
+		{Name: "禁用", Server: "disabled.example.com", Port: 5, GlobalDisabled: true},
 	}
 
 	got := filterStaleNodes(nodes)
@@ -21,7 +22,7 @@ func TestFilterStaleNodes(t *testing.T) {
 		t.Fatalf("len = %d, want 3 (排除 1 个 stale)", len(got))
 	}
 	for _, n := range got {
-		if n.Stale {
+		if n.Stale || n.GlobalDisabled {
 			t.Errorf("stale 节点 %s 不应保留", n.Name)
 		}
 	}

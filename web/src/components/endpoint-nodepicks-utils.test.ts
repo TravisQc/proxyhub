@@ -85,7 +85,7 @@ const poolNode = (over: Partial<Node>): Node =>
 describe('filterPicksPool 页签 + 关键字（issue #86）', () => {
   const pool = [
     poolNode({ node_key: 'a.example.com:8388', name: '香港A' }),
-    poolNode({ node_key: 'self.example.com:443', name: '家里宽带', source: 'self-hosted' }),
+    poolNode({ node_key: 'self.example.com:443', name: '家里宽带', source: 'shared' }),
     poolNode({ node_key: 'fav.example.com:8443', name: '收藏的日本', favorite: true }),
     poolNode({ node_key: 'b.example.com:443', name: '美国C', region: 'US' })
   ]
@@ -94,9 +94,10 @@ describe('filterPicksPool 页签 + 关键字（issue #86）', () => {
     expect(filterPicksPool(pool, 'all', '')).toHaveLength(4)
   })
 
-  it('self 页签只看自建节点（source 精确 self-hosted）', () => {
-    const out = filterPicksPool(pool, 'self', '')
-    expect(out.map((n) => n.node_key)).toEqual(['self.example.com:443'])
+  it('共享来源可按来源关键字筛选，不需要自建页签', () => {
+    expect(filterPicksPool(pool, 'all', 'shared').map((n) => n.node_key)).toEqual([
+      'self.example.com:443'
+    ])
   })
 
   it('fav 页签只看已收藏（favorite 缺省按未收藏）', () => {
@@ -112,7 +113,7 @@ describe('filterPicksPool 页签 + 关键字（issue #86）', () => {
     expect(filterPicksPool(pool, 'fav', '日本').map((n) => n.node_key)).toEqual([
       'fav.example.com:8443'
     ])
-    expect(filterPicksPool(pool, 'self', '香港')).toHaveLength(0)
+    expect(filterPicksPool(pool, 'fav', '香港')).toHaveLength(0)
   })
 })
 
@@ -139,7 +140,7 @@ describe('filterEndpointsByPicks 订阅列表精选筛选（issue #87）', () =>
   const eps = [
     { id: 1, node_picks: '[{"key":"a.example.com:8388"}]' },
     { id: 2, node_picks: '' },
-    { id: 3, node_picks: 'bad-json' }, // 损坏按空集（=全量）归类，与降级语义一致
+    { id: 3, node_picks: 'bad-json' }, // 损坏保持已配置精选范围
     { id: 4, node_picks: '["b.example.com:443"]' } // 旧格式同样算已精选
   ]
 
@@ -147,9 +148,9 @@ describe('filterEndpointsByPicks 订阅列表精选筛选（issue #87）', () =>
     expect(filterEndpointsByPicks(eps, 'all')).toBe(eps)
   })
 
-  it('picked 只留已精选（新旧格式都算）;full 只留全量（含损坏降级）', () => {
-    expect(filterEndpointsByPicks(eps, 'picked').map((e) => e.id)).toEqual([1, 4])
-    expect(filterEndpointsByPicks(eps, 'full').map((e) => e.id)).toEqual([2, 3])
+  it('picked 只留已精选（新旧格式都算）;full 只留全量（含损坏保持限制）', () => {
+    expect(filterEndpointsByPicks(eps, 'picked').map((e) => e.id)).toEqual([1, 3, 4])
+    expect(filterEndpointsByPicks(eps, 'full').map((e) => e.id)).toEqual([2])
   })
 })
 

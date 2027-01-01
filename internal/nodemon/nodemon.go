@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/taliove/proxyhub/internal/detection"
 )
 
 // Target 一个待探测节点(物理身份 = node_key;UserID 记录归属,告警按用户分发用)
@@ -32,10 +34,12 @@ type Target struct {
 
 // Sample 一条探测打点
 type Sample struct {
-	NodeKey   string
-	OK        bool
-	LatencyMs int
-	CheckedAt time.Time
+	StartedAt      time.Time
+	OptionsVersion string
+	NodeKey        string
+	OK             bool
+	LatencyMs      int
+	CheckedAt      time.Time
 }
 
 // TargetProvider 监控集合提供者(由 server 实现,现算下发并集)
@@ -48,6 +52,10 @@ type SampleSink interface {
 	SaveMonitorSample(nodeKey string, ok bool, latencyMs int, checkedAt time.Time) error
 	// PruneMonitorSamples 清理早于 before 的打点(每轮调用,保留窗口外数据)
 	PruneMonitorSamples(before time.Time) error
+}
+
+type versionedSampleSink interface {
+	SaveMonitorSampleVersioned(nodeKey string, ok bool, latencyMs int, started, finished time.Time, version string) error
 }
 
 // Alerter 告警出口(复用 alert.Alerter 的飞书通道)
@@ -172,7 +180,13 @@ func (m *Monitor) runRound(ctx context.Context) {
 	for _, r := range results {
 		sampleByKey[r.target.NodeKey] = r.sample
 		// 用探测时刻(而非轮次开始时刻)落库,与 listener 收到的时钟一致
-		if err := m.sink.SaveMonitorSample(r.target.NodeKey, r.sample.OK, r.sample.LatencyMs, r.sample.CheckedAt); err != nil {
+		var saveErr error
+		if sink, ok := m.sink.(versionedSampleSink); ok {
+			saveErr = sink.SaveMonitorSampleVersioned(r.target.NodeKey, r.sample.OK, r.sample.LatencyMs, r.sample.StartedAt, r.sample.CheckedAt, r.sample.OptionsVersion)
+		} else {
+			saveErr = m.sink.SaveMonitorSample(r.target.NodeKey, r.sample.OK, r.sample.LatencyMs, r.sample.CheckedAt)
+		}
+		if saveErr != nil {
 			saveFailures++
 		}
 	}
@@ -269,10 +283,10 @@ func probeAll(ctx context.Context, targets []Target, timeout time.Duration) []pr
 		go func() {
 			defer wg.Done()
 			for t := range jobs {
-				ok, latency := probeTCP(ctx, t.Server, t.Port, timeout)
-				results <- probeResult{target: t, sample: Sample{
-					NodeKey: t.NodeKey, OK: ok, LatencyMs: latency, CheckedAt: time.Now(),
-				}}
+				sample, err := probeShared(ctx, t, timeout)
+				if err == nil {
+					results <- probeResult{target: t, sample: sample}
+				}
 			}
 		}()
 	}
@@ -306,4 +320,25 @@ func probeTCP(ctx context.Context, server string, port int, timeout time.Duratio
 	}
 	_ = conn.Close()
 	return true, int(time.Since(start).Milliseconds())
+}
+
+func probeShared(ctx context.Context, target Target, timeout time.Duration) (Sample, error) {
+	version, err := detection.OptionsVersion(struct{ Timeout time.Duration }{timeout})
+	if err != nil {
+		return Sample{}, err
+	}
+	coordinator := detection.DefaultCoordinator()
+	value, err := coordinator.Do(ctx, detection.ProbeRequest{NodeID: target.NodeKey, Kind: "monitor_tcp", OptionsVersion: version, ActorUserID: target.UserID}, func(ctx context.Context, _ func(any)) (any, error) {
+		release, err := coordinator.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		ok, latency := probeTCP(ctx, target.Server, target.Port, timeout)
+		return Sample{NodeKey: target.NodeKey, OK: ok, LatencyMs: latency, StartedAt: detection.ProbeStartedAt(ctx), CheckedAt: time.Now(), OptionsVersion: version}, ctx.Err()
+	}, nil)
+	if err != nil {
+		return Sample{}, err
+	}
+	return value.(Sample), nil
 }

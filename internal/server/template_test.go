@@ -3,12 +3,11 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"gopkg.in/yaml.v3"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/taliove/proxyhub/internal/generator"
 	"github.com/taliove/proxyhub/internal/subscription"

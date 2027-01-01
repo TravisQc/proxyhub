@@ -106,7 +106,7 @@ const liveUp = ref(0)
 const downSamples = ref<{ x: number; y: number }[]>([])
 const upSamples = ref<{ x: number; y: number }[]>([])
 
-let currentPayload: { self_node_id?: number; node_key?: string } = {}
+let currentPayload: { node_key?: string } = {}
 let es: EventSource | null = null
 let finished = false // 防 onerror 误报
 
@@ -171,7 +171,7 @@ const chartOption = computed(() => ({
 }))
 
 const open = (
-  payload: { self_node_id?: number; node_key?: string },
+  payload: { node_key?: string },
   name: string,
   opts: { mode?: 'speedtest' | 'legacy' } = {}
 ) => {
@@ -194,7 +194,6 @@ const runTest = () => {
   phaseText.value = '正在测下行…'
 
   const params = new URLSearchParams()
-  if (currentPayload.self_node_id) params.set('self_node_id', String(currentPayload.self_node_id))
   if (currentPayload.node_key) params.set('node_key', currentPayload.node_key)
   // 快速测速档:显式带 mode=speedtest 切基准口径(__down/__up);缺省仍走 legacy 端点。
   if (testMode.value === 'speedtest') params.set('mode', 'speedtest')

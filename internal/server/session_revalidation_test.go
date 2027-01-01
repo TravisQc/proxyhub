@@ -258,11 +258,11 @@ func TestClientIP_TrustedProxyOnly(t *testing.T) {
 // peer at all (the directly-exposed deployment posture).
 func TestClientIP_ConfiguredTrustedProxies(t *testing.T) {
 	cases := []struct {
-		name     string
-		proxies  []string
-		peer     string
-		xff      string
-		want     string
+		name    string
+		proxies []string
+		peer    string
+		xff     string
+		want    string
 	}{
 		{"declared cidr is trusted", []string{"10.0.0.0/8"}, "10.1.2.3:80", "1.2.3.4", "1.2.3.4"},
 		{"loopback no longer trusted once configured", []string{"10.0.0.0/8"}, "127.0.0.1:80", "1.2.3.4", "127.0.0.1"},

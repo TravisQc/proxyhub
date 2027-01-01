@@ -278,9 +278,9 @@ func (s *Store) ListUsers() ([]*User, error) {
 // airport/endpoint usage counts. Used by the admin users list.
 type UserWithQuotaUsage struct {
 	User
-	Quota          *UserQuota `json:"quota,omitempty"`
-	AirportCount   int        `json:"airport_count"`
-	EndpointCount  int        `json:"endpoint_count"`
+	Quota         *UserQuota `json:"quota,omitempty"`
+	AirportCount  int        `json:"airport_count"`
+	EndpointCount int        `json:"endpoint_count"`
 }
 
 // ListUsersWithQuotaUsage returns all users with their quota (if any) and
@@ -304,7 +304,7 @@ func (s *Store) ListUsersWithQuotaUsage() ([]*UserWithQuotaUsage, error) {
 	q := fmt.Sprintf(
 		`SELECT u.id, u.username, u.pass_hash, u.role, u.must_change_password,
 		        u.disabled_at, u.created_at, u.last_login_at,
-		        q.max_airports, q.max_endpoints, q.xray_port_start, q.xray_port_end,
+		        q.max_airports, q.max_endpoints, q.max_templates,
 		        %s, %s
 		 FROM users u
 		 LEFT JOIN user_quotas q ON q.user_id = u.id
@@ -321,12 +321,12 @@ func (s *Store) ListUsersWithQuotaUsage() ([]*UserWithQuotaUsage, error) {
 		var u UserWithQuotaUsage
 		var mustChange int
 		var disabledAt, lastLoginAt sql.NullTime
-		var maxAirports, maxEndpoints, portStart, portEnd sql.NullInt64
+		var maxAirports, maxEndpoints, maxTemplates sql.NullInt64
 
 		if err := rows.Scan(
 			&u.ID, &u.Username, &u.PassHash, &u.Role, &mustChange,
 			&disabledAt, &u.CreatedAt, &lastLoginAt,
-			&maxAirports, &maxEndpoints, &portStart, &portEnd,
+			&maxAirports, &maxEndpoints, &maxTemplates,
 			&u.AirportCount, &u.EndpointCount,
 		); err != nil {
 			return nil, err
@@ -342,11 +342,10 @@ func (s *Store) ListUsersWithQuotaUsage() ([]*UserWithQuotaUsage, error) {
 		}
 		if maxAirports.Valid {
 			u.Quota = &UserQuota{
-				UserID:        u.ID,
-				MaxAirports:   int(maxAirports.Int64),
-				MaxEndpoints:  int(maxEndpoints.Int64),
-				XrayPortStart: int(portStart.Int64),
-				XrayPortEnd:   int(portEnd.Int64),
+				UserID:       u.ID,
+				MaxAirports:  int(maxAirports.Int64),
+				MaxEndpoints: int(maxEndpoints.Int64),
+				MaxTemplates: int(maxTemplates.Int64),
 			}
 		}
 		out = append(out, &u)

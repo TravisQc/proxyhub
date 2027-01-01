@@ -51,8 +51,8 @@ describe('availabilitySourceText', () => {
 })
 
 describe('subscriptionHint', () => {
-  it('自建节点豁免过滤，不误导为被剔除', () => {
-    expect(subscriptionHint(node({ source: 'self-hosted' }))).toContain('豁免')
+  it('全站禁用优先于个人可用性', () => {
+    expect(subscriptionHint(node({ global_disabled: true, available: true }))).toContain('全站禁用')
   })
 
   it('屏蔽优先于不可用展示', () => {
@@ -66,7 +66,7 @@ describe('subscriptionHint', () => {
 
   it('从未检测的不可用节点给出翻牌路径', () => {
     const hint = subscriptionHint(node({ available: false, availability_source: 'never' }))
-    expect(hint).toContain('尚未跑过任何检测')
+    expect(hint).toContain('排队进度')
   })
 
   it('不可用节点带判定来源', () => {

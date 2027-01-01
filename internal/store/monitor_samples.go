@@ -16,14 +16,30 @@ type MonitorSample struct {
 // SaveMonitorSample 写入一条探测打点。checked_at 用 RFC3339 落库
 // (与 SQL datetime() 比较对齐,见 store 时间格式教训)。
 func (s *Store) SaveMonitorSample(nodeKey string, ok bool, latencyMs int, checkedAt time.Time) error {
+	return s.SaveMonitorSampleVersioned(nodeKey, ok, latencyMs, checkedAt, checkedAt, sharedAdapterVersion)
+}
+
+// SaveMonitorSampleVersioned records the actual execution interval and options.
+// Shared observers and attached requests use the same identity for deduplication.
+func (s *Store) SaveMonitorSampleVersioned(nodeKey string, ok bool, latencyMs int, started, finished time.Time, version string) error {
+	if isSharedNodeID(nodeKey) {
+		started, finished, version, valid := sharedMeasurementMetadata(started, finished, version)
+		if !valid {
+			return nil
+		}
+		return s.SaveSharedNodeFact(nodeKey, "monitor", version, started, finished, MonitorSample{NodeKey: nodeKey, OK: ok, LatencyMs: latencyMs, CheckedAt: started})
+	}
 	_, err := s.db.Exec(
 		`INSERT INTO node_monitor_samples (node_key, ok, latency_ms, checked_at) VALUES (?, ?, ?, ?)`,
-		nodeKey, boolToInt(ok), latencyMs, checkedAt.UTC().Format(time.RFC3339))
+		nodeKey, boolToInt(ok), latencyMs, finished.UTC().Format(time.RFC3339))
 	return err
 }
 
 // PruneMonitorSamples 清理早于 before 的打点(每轮调用,7 天窗口外数据)
 func (s *Store) PruneMonitorSamples(before time.Time) error {
+	if _, err := s.db.Exec(`DELETE FROM shared_node_facts WHERE probe_kind='monitor' AND effective_at<?`, sharedFactTime(before)); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(
 		`DELETE FROM node_monitor_samples WHERE checked_at < ?`,
 		before.UTC().Format(time.RFC3339))
@@ -34,6 +50,9 @@ func (s *Store) PruneMonitorSamples(before time.Time) error {
 // 探测网格聚合(issue #103)。时间窗比较与写入同用 RFC3339,避免裸 SQL
 // datetime() 解析歧义(见 store 时间格式教训)。
 func (s *Store) ListMonitorSamplesSince(nodeKey string, since time.Time) ([]MonitorSample, error) {
+	if isSharedNodeID(nodeKey) {
+		return s.sharedMonitorSamples(nodeKey, since, 0)
+	}
 	rows, err := s.db.Query(
 		`SELECT node_key, ok, latency_ms, checked_at FROM node_monitor_samples
 		 WHERE node_key = ? AND checked_at >= ? ORDER BY checked_at DESC, id DESC`,
@@ -61,6 +80,12 @@ func (s *Store) ListMonitorSamplesSince(nodeKey string, since time.Time) ([]Moni
 // ListMonitorSamples 读节点最近打点(新到旧,limit 截断),供节点详情/趋势
 // (issue #103)与测试断言。
 func (s *Store) ListMonitorSamples(nodeKey string, limit int) ([]MonitorSample, error) {
+	if isSharedNodeID(nodeKey) {
+		if limit <= 0 {
+			limit = 50
+		}
+		return s.sharedMonitorSamples(nodeKey, time.Time{}, limit)
+	}
 	if limit <= 0 {
 		limit = 50
 	}

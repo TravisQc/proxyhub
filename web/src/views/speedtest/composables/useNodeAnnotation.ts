@@ -31,7 +31,7 @@ export function useNodeAnnotation() {
       const data = await client.get<unknown, NodePage>('/nodes', {
         params: { page: 1, page_size: POOL_PAGE_SIZE }
       })
-      nodes.value = data.nodes || []
+      nodes.value = (data.nodes || []).map((n) => ({ ...n, node_key: n.node_id || n.node_key }))
     } finally {
       loading.value = false
     }

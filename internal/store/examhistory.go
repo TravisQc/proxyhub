@@ -41,6 +41,9 @@ func (s *Store) SaveExamHistoryWithJob(nodeKey string, report detection.ExamRepo
 // SaveExamHistoryWithJobForUser 同 SaveExamHistoryWithJob,但记录属主 user_id(多租户):
 // 历史按 (user_id, node_key) 分桶,读侧按属主过滤;修剪也按属主分桶互不占额。
 func (s *Store) SaveExamHistoryWithJobForUser(userID int64, nodeKey string, report detection.ExamReport, jobID int64) error {
+	if isSharedNodeID(nodeKey) {
+		return s.saveSharedExam(nodeKey, report, jobID)
+	}
 	reportJSON, err := json.Marshal(report)
 	if err != nil {
 		return fmt.Errorf("marshal exam report: %w", err)
@@ -105,6 +108,9 @@ func (s *Store) LatestExamHistory(nodeKey string) (*ExamHistoryEntry, error) {
 
 // LatestExamHistoryForUser returns a node's latest report within one tenant.
 func (s *Store) LatestExamHistoryForUser(userID int64, nodeKey string) (*ExamHistoryEntry, error) {
+	if isSharedNodeID(nodeKey) {
+		return s.latestSharedExam(nodeKey, false)
+	}
 	query := `
 		SELECT ` + examHistoryColumns + `
 		FROM exam_history
@@ -124,6 +130,9 @@ func (s *Store) LatestExamHistoryForUser(userID int64, nodeKey string) (*ExamHis
 // ExamHistoryByJobForUser 返回某节点由指定 jobs 任务产出的最新一条体检记录(ticket 0022
 // 任务结果精确关联);jobID<=0 或无匹配返回 (nil, nil)。
 func (s *Store) ExamHistoryByJobForUser(userID int64, nodeKey string, jobID int64) (*ExamHistoryEntry, error) {
+	if isSharedNodeID(nodeKey) {
+		return nil, nil
+	}
 	if jobID <= 0 {
 		return nil, nil
 	}
@@ -147,6 +156,18 @@ func (s *Store) ExamHistoryByJobForUser(userID int64, nodeKey string, jobID int6
 // 的口径,带 job_id 的新数据不参与回退(避免把并发任务的产出误归本任务)。
 // 窗口内无记录返回 (nil, nil)。
 func (s *Store) LatestExamHistoryInWindowForUser(userID int64, nodeKey string, start, end time.Time) (*ExamHistoryEntry, error) {
+	if isSharedNodeID(nodeKey) {
+		entries, err := s.sharedExamEntries(nodeKey, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.JobID == 0 && !entry.CreatedAt.Before(start) && !entry.CreatedAt.After(end) {
+				return &entry, nil
+			}
+		}
+		return nil, nil
+	}
 	entry, err := scanExamHistory(s.db.QueryRow(`
 		SELECT `+examHistoryColumns+`
 		FROM exam_history
@@ -167,6 +188,19 @@ func (s *Store) LatestExamHistoryInWindowForUser(userID int64, nodeKey string, s
 // (调用方按"缺省=无分"处理,同 ListNodeTags 的空态约定)。
 // 分数 0 是合法的"差"档,保留在结果中(不与"无分"混淆)。
 func (s *Store) LatestExamScores(nodeKeys []string) (map[string]int, error) {
+	if hasSharedNodeIDs(nodeKeys) {
+		reports, err := s.mixedExamReports(0, nodeKeys, false)
+		if err != nil {
+			return nil, err
+		}
+		scores := make(map[string]int)
+		for id, entry := range reports {
+			if entry.Report.Stability != nil {
+				scores[id] = entry.Report.Stability.Score
+			}
+		}
+		return scores, nil
+	}
 	result := make(map[string]int)
 	if len(nodeKeys) == 0 {
 		return result, nil
@@ -221,6 +255,9 @@ func (s *Store) LatestExamScores(nodeKeys []string) (map[string]int, error) {
 // 与 LatestExamScores 的区别:本方法返回 report 本体(含无稳定性段的报告),
 // 供管理面聚合接口透传给前端算分,分数提取与否由调用方决定。
 func (s *Store) LatestExamReports(nodeKeys []string) (map[string]ExamHistoryEntry, error) {
+	if hasSharedNodeIDs(nodeKeys) {
+		return s.mixedExamReports(0, nodeKeys, false)
+	}
 	result := make(map[string]ExamHistoryEntry)
 	if len(nodeKeys) == 0 {
 		return result, nil
@@ -261,6 +298,9 @@ func (s *Store) LatestExamReports(nodeKeys []string) (map[string]ExamHistoryEntr
 
 // ListExamHistory 返回某节点体检历史(时间倒序);无记录返回空切片。
 func (s *Store) ListExamHistory(nodeKey string) ([]ExamHistoryEntry, error) {
+	if isSharedNodeID(nodeKey) {
+		return s.sharedExamEntries(nodeKey, false)
+	}
 	rows, err := s.db.Query(`
 		SELECT `+examHistoryColumns+`
 		FROM exam_history

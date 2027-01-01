@@ -11,7 +11,7 @@
     >
       <el-table-column type="selection" width="48" :selectable="isSelectable" />
 
-      <!-- 收藏(issue #83):行内 star,机场/自建节点均可;展示层标记,不参与订阅下发 -->
+      <!-- 收藏(issue #83):行内 star,所有共享节点均可;展示层标记,不参与订阅下发 -->
       <el-table-column label="收藏" width="64">
         <template #default="{ row }">
           <el-button
@@ -55,7 +55,7 @@
           </div>
         </template>
       </el-table-column>
-      <!-- 来源:自建/机场;来源筛选在工具栏 -->
+      <!-- 来源:本人机场或共享概要;来源筛选在工具栏 -->
       <el-table-column
         prop="source"
         label="来源"
@@ -64,8 +64,10 @@
         show-overflow-tooltip
       >
         <template #default="{ row }">
-          <el-tag v-if="isSelfHosted(row)" size="small" type="warning" effect="plain">自建</el-tag>
-          <span v-else>{{ row.source }}</span>
+          <span>{{ row.source === 'shared' ? '共享来源' : row.source }}</span>
+          <el-tag v-if="row.origin_count" size="small" type="info"
+            >{{ row.origin_count }} 个来源</el-tag
+          >
         </template>
       </el-table-column>
       <el-table-column prop="type" label="类型" width="88" />
@@ -129,17 +131,12 @@
       </el-table-column>
       <!-- (体检时间列已隐藏:信息密度纪律,用户反馈无意义占位;数据仍在详情抽屉) -->
       <!-- 操作:两来源行布局统一为「详情 | 编辑 | 更多▾」——详情是键盘可达入口(行点击无等价物),
-           低频与危险动作收进更多下拉;自建/机场同位同义,消除占位漂移(critique P1)。 -->
+           低频与危险动作收进更多下拉;共享节点统一管理本人注解,消除占位漂移(critique P1)。 -->
       <el-table-column label="操作" width="150">
         <template #default="{ row }">
           <span class="row-ops" @click.stop>
             <el-button link type="primary" @click="emit('view', row)">详情</el-button>
-            <el-button v-if="isSelfHosted(row)" link type="primary" @click="emit('edit-self', row)"
-              >编辑</el-button
-            >
-            <el-button v-else link type="primary" @click="emit('edit-override', row)"
-              >编辑</el-button
-            >
+            <el-button link type="primary" @click="emit('edit-override', row)">编辑</el-button>
             <el-dropdown trigger="click" @command="(cmd: string) => onRowOp(cmd, row)">
               <el-button link>
                 更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
@@ -148,15 +145,10 @@
                 <el-dropdown-menu>
                   <el-dropdown-item command="assign-slot">命名</el-dropdown-item>
                   <el-dropdown-item command="refresh-name">刷新名称</el-dropdown-item>
-                  <template v-if="isSelfHosted(row)">
-                    <el-dropdown-item command="toggle-self">
-                      {{ row.enabled === false ? '启用' : '禁用' }}
-                    </el-dropdown-item>
-                    <el-dropdown-item command="delete-self" divided>
-                      <span class="danger-item">删除</span>
-                    </el-dropdown-item>
-                  </template>
-                  <el-dropdown-item v-else command="toggle-block" divided>
+                  <el-dropdown-item v-if="superAdmin" command="toggle-global-disabled">
+                    {{ row.global_disabled ? '全站恢复' : '全站禁用' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="toggle-block" divided>
                     <span class="warning-item">{{ row.blocked ? '取消屏蔽' : '屏蔽' }}</span>
                   </el-dropdown-item>
                 </el-dropdown-menu>
@@ -210,7 +202,6 @@ import { Star, StarFilled, WarningFilled, ArrowDown } from '@element-plus/icons-
 import StatusDot from '@/components/StatusDot.vue'
 import NodeTestCell from './NodeTestCell.vue'
 import UnlockCell from './UnlockCell.vue'
-import { isSelfHosted } from '../utils'
 import {
   latencyText,
   nameCell,
@@ -221,7 +212,7 @@ import {
   type NodeExamSummary
 } from '../nodecells'
 import { badgeTagType, type TestCommand } from './node-table-utils'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 export interface SortChange {
   prop: string
   order: string | null
@@ -229,6 +220,7 @@ export interface SortChange {
 
 const props = withDefaults(
   defineProps<{
+    superAdmin?: boolean
     nodes: UnifiedNode[]
     loading: boolean
     // detecting:全页共享的解锁检测运行态,行内「出网快速检测」进行中标注/禁用
@@ -252,7 +244,8 @@ const props = withDefaults(
     runningExamKeys: () => new Set(),
     testingLatencyKeys: () => new Set(),
     slotKeys: () => new Set(),
-    hasActiveFilter: false
+    hasActiveFilter: false,
+    superAdmin: false
   }
 )
 
@@ -270,9 +263,7 @@ const emit = defineEmits<{
   (e: 'toggle-favorite', row: UnifiedNode): void
   (e: 'edit-override', row: UnifiedNode): void
   (e: 'assign-slot', row: UnifiedNode): void
-  (e: 'edit-self', row: UnifiedNode): void
-  (e: 'toggle-self', row: UnifiedNode): void
-  (e: 'delete-self', row: UnifiedNode): void
+  (e: 'toggle-global-disabled', row: UnifiedNode): void
   (e: 'block', row: UnifiedNode): void
   (e: 'unblock', row: UnifiedNode): void
   (e: 'refresh-name', row: UnifiedNode): void
@@ -283,24 +274,23 @@ const emit = defineEmits<{
   (e: 'go-airports'): void
 }>()
 
-// 自建节点也参与批量操作;屏蔽语义仅适用机场节点,处理器内按来源过滤。
+// 共享节点都可加入本人屏蔽名单。
 const isSelectable = () => true
 
 // stale / 禁用节点行置灰
 const rowClassName = ({ row }: { row: UnifiedNode }) =>
-  row.stale || row.enabled === false ? 'stale-row' : ''
+  row.stale || row.global_disabled ? 'stale-row' : ''
 
 const onRowClick = (row: UnifiedNode, column: { type?: string } | null) => {
   if (column?.type === 'selection') return
   emit('view', row)
 }
 
-// 「更多」下拉命令 → 行事件映射(自建/机场分支模板内已分,这里只做派发)
+// 「更多」下拉命令 → 行事件映射(只派发本人操作及超管全站动作)
 const onRowOp = (cmd: string, row: UnifiedNode) => {
   if (cmd === 'assign-slot') emit('assign-slot', row)
   else if (cmd === 'refresh-name') emit('refresh-name', row)
-  else if (cmd === 'toggle-self') emit('toggle-self', row)
-  else if (cmd === 'delete-self') emit('delete-self', row)
+  else if (cmd === 'toggle-global-disabled' && props.superAdmin) emit('toggle-global-disabled', row)
   else if (cmd === 'toggle-block') {
     if (row.blocked) emit('unblock', row)
     else emit('block', row)

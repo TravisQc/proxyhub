@@ -36,7 +36,6 @@ import (
 var multiTenantTables = []string{
 	"endpoints",
 	"airports",
-	"self_hosted_nodes",
 	"nodes",
 	"node_blocks",
 	"node_overrides",
@@ -235,6 +234,9 @@ func (s *Store) BackfillUserID() error {
 			update = "UPDATE OR REPLACE"
 		}
 		stmt := fmt.Sprintf(`%s %s SET user_id = ? WHERE user_id = 0`, update, table)
+		if table == "jobs" {
+			stmt += ` AND scope = 'private'`
+		}
 		if _, err := tx.Exec(stmt, ownerID); err != nil {
 			return fmt.Errorf("backfill %s: %w", table, err)
 		}

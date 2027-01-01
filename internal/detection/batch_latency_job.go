@@ -64,6 +64,8 @@ func (k *batchLatencyKind) CancelEvent() (json.RawMessage, bool) {
 }
 
 func (k *batchLatencyKind) Run(ctx context.Context, params json.RawMessage, _ string, emit func(json.RawMessage), progress func(string)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if k.run == nil {
 		return fmt.Errorf("batch_latency: runner not configured")
 	}
@@ -92,6 +94,7 @@ func (k *batchLatencyKind) Run(ctx context.Context, params json.RawMessage, _ st
 	sem := make(chan struct{}, conc)
 	var progressMu sync.Mutex
 	completed := 0
+	var deferredErr error
 	reportDone := func() int {
 		progressMu.Lock()
 		defer progressMu.Unlock()
@@ -141,6 +144,21 @@ loop:
 				return
 			}
 
+			if res.Cancelled {
+				cancel()
+				return
+			}
+			if res.Retryable {
+				progressMu.Lock()
+				if deferredErr == nil {
+					deferredErr = fmt.Errorf("batch_latency: probe deferred: %s", res.Error)
+				}
+				cur := completed
+				progressMu.Unlock()
+				k.emitEvent(emit, BatchLatencyEvent{Phase: "node_error", NodeKey: nk, NodeName: node.Name, Current: cur, Total: total, Error: res.Error})
+				return
+			}
+
 			if k.onComplete != nil {
 				k.onComplete(p.UserID, node, res)
 			}
@@ -162,6 +180,9 @@ loop:
 	wg.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if deferredErr != nil {
+		return deferredErr
 	}
 
 	k.emitEvent(emit, BatchLatencyEvent{Phase: "done", Current: total, Total: total})
@@ -236,6 +257,12 @@ func NewBatchLatencyJobManager(
 }
 
 func (m *BatchLatencyJobManager) StartFor(userID int64, nodeKeys []string, nodes []*subscription.Node, scope string) (string, error) {
+	ctx := jobs.WithRequest(context.Background(), jobs.Request{Scope: jobs.ScopePrivate, ActorUserID: userID})
+	return m.StartRequestFor(ctx, userID, nodeKeys, nodes, scope)
+}
+
+// StartRequestFor retains the actor independently of the effective owner.
+func (m *BatchLatencyJobManager) StartRequestFor(ctx context.Context, userID int64, nodeKeys []string, nodes []*subscription.Node, scope string) (string, error) {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 
@@ -255,7 +282,9 @@ func (m *BatchLatencyJobManager) StartFor(userID int64, nodeKeys []string, nodes
 
 	// OpenForceFor:已收口的旧任务(5 分钟 TTL 内)必须丢弃重开,确保连续两次点击"测试延迟"都会真正执行。
 	key := batchLatencySingletonKey
-	sub, err := m.mgr.OpenForceFor(userID, m.kind.Name(), key, params)
+	request := jobs.RequestFromContext(ctx)
+	request.Scope = jobs.ScopePrivate
+	sub, err := m.mgr.OpenForceScoped(request, userID, m.kind.Name(), key, params)
 	if err != nil {
 		for _, n := range nodes {
 			m.kind.nodes.Delete(examNodeRef{userID: userID, nodeKey: n.NodeKey()})

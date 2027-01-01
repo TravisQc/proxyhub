@@ -203,9 +203,9 @@ proxy-groups:
 	}
 }
 
-// --- issue #116:渲染合并上游 hosts ---
+// Airport hosts are compiled into each connection before shared identity is assigned.
 
-func TestRenderSubscription_MergesUpstreamHosts(t *testing.T) {
+func TestRenderSubscription_UsesCompiledConnectionHosts(t *testing.T) {
 	srv, st := newEndpointTestServer(t, endpointTestPool())
 	userID := int64(789)
 
@@ -215,7 +215,7 @@ func TestRenderSubscription_MergesUpstreamHosts(t *testing.T) {
 		t.Fatalf("create airport: %v", err)
 	}
 	if err := st.UpdateAirportHosts(airport.ID, map[string]string{
-		"x.example.com":       "alias.example.com",
+		"x.example.com":         "alias.example.com",
 		"unrelated.example.com": "evil.example.com",
 	}); err != nil {
 		t.Fatalf("update airport hosts: %v", err)
@@ -230,6 +230,14 @@ func TestRenderSubscription_MergesUpstreamHosts(t *testing.T) {
 	nodes := []*subscription.Node{
 		{Name: "n1", Type: "ss", Server: "x.example.com", Port: 8388, Cipher: "aes-256-gcm", Password: "p", Source: "机场A"},
 	}
+	airport, err = st.GetAirportByID(airport.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, err = st.CommitAirportSnapshot(airport.ID, airport.Revision, nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	data, _, err := srv.renderSubscriptionForEndpoint(nodes, "clash", ep)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -242,15 +250,15 @@ func TestRenderSubscription_MergesUpstreamHosts(t *testing.T) {
 		t.Errorf("unrelated hosts key should be filtered out, got:\n%s", string(data))
 	}
 
-	// 自建来源不参与 hosts 合并(查不到对应机场记录,输出无 hosts)
-	selfNodes := []*subscription.Node{
-		{Name: "self", Type: "ss", Server: "y.example.com", Port: 8388, Cipher: "aes-256-gcm", Password: "p", Source: subscription.SourceSelfHosted},
+	// Another connection does not inherit ambient mappings during rendering.
+	otherNodes := []*subscription.Node{
+		{Name: "other", Type: "ss", Server: "y.example.com", Port: 8388, Cipher: "aes-256-gcm", Password: "p", Source: "shared"},
 	}
-	data, _, err = srv.renderSubscriptionForEndpoint(selfNodes, "clash", ep)
+	data, _, err = srv.renderSubscriptionForEndpoint(otherNodes, "clash", ep)
 	if err != nil {
-		t.Fatalf("render self: %v", err)
+		t.Fatalf("render other: %v", err)
 	}
 	if strings.Contains(string(data), "alias.example.com") {
-		t.Errorf("self-hosted nodes should not pull airport hosts, got:\n%s", string(data))
+		t.Errorf("unrelated nodes inherited airport hosts, got:\n%s", string(data))
 	}
 }

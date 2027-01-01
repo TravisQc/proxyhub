@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -43,6 +44,9 @@ func newTestAggregatorWithStore(t *testing.T, st *store.Store) *Aggregator {
 	cfg.Filter.Deduplicate = true
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := st.SaveSystemSettings(map[string]string{"direct_egress_enabled": "false"}); err != nil {
+		t.Fatal(err)
+	}
 	agg := New(cfg, nil, st, logger)
 	// 覆盖为密闭识别器:L1 规则表/L2 emoji 反解与生产一致,L3 只留离线 GeoIP
 	// (IP 字面量),不注入 DNS——测试夹具里的 example.com 域名不得触发真实 DoH。
@@ -182,17 +186,16 @@ func TestRunOnce_AllFailed(t *testing.T) {
 func TestRunOnce_AllFailed_PreservesPool(t *testing.T) {
 	agg, st := newTestAggregator(t)
 
-	// 预置节点池(直接注入,避免依赖健康检查能否连通测试节点)
-	agg.SetNodesForUser(0, []*subscription.Node{
-		{Name: "HK 01", Type: "trojan", Server: "1.2.3.4", Port: 443, Available: true},
-		{Name: "US 01", Type: "trojan", Server: "5.6.7.8", Port: 443, Available: true},
-	})
-	before := len(agg.Nodes())
-
-	// 唯一的机场拉不通,模拟机场整体不可达 / 全量拉取失败
-	if _, err := st.CreateAirport("坏机场", "http://127.0.0.1:1/sub"); err != nil {
-		t.Fatalf("CreateAirport: %v", err)
+	// 使用正式来源快照预置旧贡献,拉取失败不得撤回它们。
+	airport, err := st.CreateAirport("坏机场", "http://127.0.0.1:1/sub")
+	if err != nil {
+		t.Fatal(err)
 	}
+	if _, err := st.CommitAirportSnapshot(airport.ID, airport.Revision, []*subscription.Node{publicFixture("HK 01", 443), publicFixture("US 01", 444)}); err != nil {
+		t.Fatal(err)
+	}
+	agg.restoreNodePool()
+	before := len(agg.Nodes())
 
 	if err := agg.RunOnce(context.Background(), store.RefreshTriggerScheduled); err != nil {
 		t.Fatalf("RunOnce error = %v", err)
@@ -217,11 +220,14 @@ func TestRunOnce_AllFailed_RefreshesHealth(t *testing.T) {
 	preset := []*subscription.Node{
 		{Name: "HK 01", Source: "坏机场", Type: "trojan", Server: "127.0.0.1", Port: closedPort(t), Available: true},
 	}
-	agg.SetNodesForUser(0, preset)
 
 	if _, err := st.CreateAirport("坏机场", "http://127.0.0.1:1/sub"); err != nil {
-		t.Fatalf("CreateAirport: %v", err)
+		t.Fatal(err)
 	}
+	if err := saveSharedPoolFixture(st, preset); err != nil {
+		t.Fatal(err)
+	}
+	agg.restoreNodePool()
 	if err := agg.RunOnce(context.Background(), store.RefreshTriggerScheduled); err != nil {
 		t.Fatalf("RunOnce error = %v", err)
 	}
@@ -243,7 +249,7 @@ func TestRunOnce_AllFailed_RefreshesHealth(t *testing.T) {
 	}
 
 	// 快照持久化:重启回填能拿到刷新后的可用性(last_check 不在快照列内,见 LoadNodePool)
-	snap, err := st.LoadNodePool()
+	snap, err := st.LoadSharedNodePool()
 	if err != nil || len(snap) != 1 || snap[0].Available {
 		t.Errorf("snapshot = %+v (err %v), want 1 node with Available=false persisted", snap, err)
 	}
@@ -325,7 +331,7 @@ func TestRunOnce_PersistsNodePool(t *testing.T) {
 
 	// 成功刷新后，内存池应与库里持久化的快照一致
 	mem := agg.Nodes()
-	persisted, err := st.LoadNodePool()
+	persisted, err := st.LoadSharedNodePool()
 	if err != nil {
 		t.Fatalf("LoadNodePool() error = %v", err)
 	}
@@ -347,20 +353,107 @@ func TestNew_RestoresNodePoolFromSnapshot(t *testing.T) {
 		{Name: "HK 01", Type: "trojan", Server: "1.2.3.4", Port: 443, Password: "p", TLS: true, Available: true, Latency: 60},
 		{Name: "JP 01", Type: "ss", Server: "5.6.7.8", Port: 8388, Cipher: "aes-256-gcm", Password: "p", Available: true, Latency: 90},
 	}
-	if err := st.SaveNodePool(snapshot); err != nil {
+	if err := saveSharedPoolFixture(st, snapshot); err != nil {
 		t.Fatalf("SaveNodePool() error = %v", err)
 	}
 
 	// 新聚合器复用同一个 store（模拟进程重启），New 应回填内存池
 	cfg := &config.Config{}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := st.SaveSystemSettings(map[string]string{"direct_egress_enabled": "false"}); err != nil {
+		t.Fatal(err)
+	}
 	agg := New(cfg, nil, st, logger)
 
 	got := agg.Nodes()
 	if len(got) != len(snapshot) {
 		t.Fatalf("restored pool = %d nodes, want %d (restart lost nodes)", len(got), len(snapshot))
 	}
-	if got[0].Name != "HK 01" || got[1].Name != "JP 01" {
-		t.Errorf("restored pool order/content wrong: %s, %s", got[0].Name, got[1].Name)
+	byName := make(map[string]*subscription.Node)
+	for _, node := range got {
+		byName[node.Name] = node
 	}
+	for _, node := range snapshot {
+		restored := byName[node.Name]
+		if restored == nil || restored.LegacyNodeKey() != node.LegacyNodeKey() || restored.ID == "" {
+			t.Errorf("restored connection missing: %s", node.Name)
+		}
+	}
+}
+
+// closedPort 返回一个刚被释放、几乎可确定连接会被拒绝的本地端口。
+func closedPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	return port
+}
+
+// saveSharedPoolFixture seeds contributions through the same transactional path
+// as source refresh; it never writes the retired per-user nodes table.
+func saveSharedPoolFixture(st *store.Store, nodes []*subscription.Node) error {
+	grouped := make(map[string][]*subscription.Node)
+	for _, n := range nodes {
+		name := n.Source
+		if name == "" {
+			name = "test-source"
+		}
+		grouped[name] = append(grouped[name], n)
+	}
+	airports, err := st.ListAirports()
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]*store.Airport)
+	for _, airport := range airports {
+		byName[airport.Name] = airport
+	}
+	for name, group := range grouped {
+		airport := byName[name]
+		if airport == nil {
+			airport, err = st.CreateManualAirportForUser(0, name)
+			if err != nil {
+				return err
+			}
+		}
+		all := make([]*subscription.Node, 0, len(group))
+		active := make([]*subscription.Node, 0, len(group))
+		for _, n := range group {
+			cp := subscription.CloneNode(n)
+			cp.Stale = false
+			all = append(all, cp)
+			if !n.Stale {
+				active = append(active, cp)
+			}
+		}
+		accepted, err := st.CommitAirportSnapshot(airport.ID, airport.Revision, all)
+		if err != nil {
+			return err
+		}
+		for _, stored := range accepted {
+			for _, n := range group {
+				if stored.LegacyNodeKey() == n.LegacyNodeKey() && n.DetectionKind != "" {
+					cp := subscription.CloneNode(n)
+					cp.ID = stored.ID
+					at := cp.DetectionLastCheck
+					if at.IsZero() {
+						at = time.Now()
+					}
+					if err := st.SaveSharedNodeDetectionResult(cp, "real", "test-options", at); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if len(active) != len(all) {
+			if _, err := st.CommitAirportSnapshot(airport.ID, airport.Revision, active); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

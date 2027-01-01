@@ -82,15 +82,19 @@ func TestRegionRecognition_PoolOpsMatchesFullRefresh(t *testing.T) {
 	agg.recognizeRegions(context.Background(), &runLog{}, fullNodes)
 	fullRegions := make(map[string]string, len(fullNodes))
 	for _, n := range fullNodes {
-		fullRegions[n.NodeKey()] = n.Region
+		fullRegions[n.LegacyNodeKey()] = n.Region
 	}
 
 	// 路径 2:单机场 upsert(经 poolOps 装配,与生产同一路径)
+	airport, err := st.CreateAirport("机场A", "https://example.com/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
 	upsertNodes := makeInput()
-	if err := agg.poolOps.UpsertAirportNodes(context.Background(), "机场A", 0, upsertNodes); err != nil {
+	if err := agg.poolOps.CommitAirportNodes(context.Background(), airport, upsertNodes); err != nil {
 		t.Fatalf("UpsertAirportNodes() error = %v", err)
 	}
-	pool, err := st.LoadNodePool()
+	pool, err := st.LoadSharedNodePool()
 	if err != nil {
 		t.Fatalf("LoadNodePool() error = %v", err)
 	}
@@ -98,7 +102,7 @@ func TestRegionRecognition_PoolOpsMatchesFullRefresh(t *testing.T) {
 		t.Fatalf("pool has %d nodes, want %d", len(pool), len(fullNodes))
 	}
 	for _, n := range pool {
-		want, ok := fullRegions[n.NodeKey()]
+		want, ok := fullRegions[n.LegacyNodeKey()]
 		if !ok {
 			t.Fatalf("pool node %s not in full-refresh input", n.NodeKey())
 		}

@@ -1,104 +1,95 @@
 package aggregator
 
 import (
-	"errors"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/taliove/proxyhub/internal/jobs"
 	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// purgePoolFixture 两个机场节点 + 一个自建节点(fixture 一律 example.com)。
-func purgePoolFixture() []*subscription.Node {
-	return []*subscription.Node{
-		{Name: "香港01", Type: "ss", Server: "hk01.example.com", Port: 8388,
-			Cipher: "aes-256-gcm", Password: "p1", Region: "HK", Source: "机场A", Available: true},
-		{Name: "日本01", Type: "ss", Server: "jp01.example.com", Port: 8389,
-			Cipher: "aes-256-gcm", Password: "p2", Region: "JP", Source: "机场B", Available: true},
-		{Name: "自建", Type: "trojan", Server: "self.example.com", Port: 443,
-			Password: "p3", TLS: true, Region: "US",
-			Source: subscription.SourceSelfHosted, Available: true},
+func TestPurgeAirportNodes_WithdrawsAllURLSourcesGlobally(t *testing.T) {
+	agg, st := newTestAggregator(t)
+	var ids []string
+	for i, name := range []string{"机场A", "机场B"} {
+		airport, err := st.CreateAirportForUser(int64(i+7), name, "https://example.com/sub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		node := manualNodeFixture(name)
+		node.Port += i
+		accepted, err := st.CommitAirportSnapshot(airport.ID, airport.Revision, []*subscription.Node{node})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, accepted[0].ID)
+	}
+	removed, err := agg.PurgeAirportNodesForUser(7)
+	if err != nil || removed != 2 {
+		t.Fatalf("purge removed=%d err=%v", removed, err)
+	}
+	for _, pool := range [][]*subscription.Node{agg.NodesForUser(7), agg.NodesForUser(8), mustLoadSharedPool(t, st)} {
+		if len(pool) != 2 {
+			t.Fatalf("identities=%d want=2", len(pool))
+		}
+		seen := map[string]bool{}
+		for _, node := range pool {
+			if !node.Stale || len(node.OriginIDs) != 0 {
+				t.Fatalf("URL contribution survived clear: %+v", node)
+			}
+			seen[node.ID] = true
+		}
+		if !seen[ids[0]] || !seen[ids[1]] {
+			t.Fatalf("stable IDs lost: %v", seen)
+		}
+	}
+	if count, err := agg.PurgeAirportNodes(); err != nil || count != 0 {
+		t.Fatalf("second clear count=%d err=%v", count, err)
 	}
 }
 
-// TestPurgeAirportNodes_DoubleClear 双清语义:内存池与 DB 快照同时无任何机场节点,
-// 自建节点两侧都豁免。
-func TestPurgeAirportNodes_DoubleClear(t *testing.T) {
+func TestPurgeAirportNodes_InvalidatesInFlightFetch(t *testing.T) {
 	agg, st := newTestAggregator(t)
-
-	if err := st.SaveNodePool(purgePoolFixture()); err != nil {
-		t.Fatalf("SaveNodePool() error = %v", err)
-	}
-	// 模拟进程重启回填:内存池从 DB 快照恢复
-	agg = newTestAggregatorWithStore(t, st)
-	if got := len(agg.Nodes()); got != 3 {
-		t.Fatalf("pool size before purge = %d, want 3", got)
-	}
-
-	removed, err := agg.PurgeAirportNodes()
+	started, release := make(chan struct{}), make(chan struct{})
+	releaseNow := releaseOnce(release)
+	defer releaseNow()
+	content := base64.StdEncoding.EncodeToString([]byte("trojan://pw@127.0.0.1:1#HK 01"))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		_, _ = w.Write([]byte(content))
+	}))
+	defer srv.Close()
+	airport, err := st.CreateAirport("慢机场", srv.URL)
 	if err != nil {
-		t.Fatalf("PurgeAirportNodes() error = %v", err)
+		t.Fatal(err)
 	}
-	if removed != 2 {
-		t.Errorf("removed = %d, want 2", removed)
+	jobID, _, startedJob, err := agg.StartRefreshJob(store.RefreshTriggerManual)
+	if err != nil || !startedJob {
+		t.Fatalf("start=%v err=%v", startedJob, err)
 	}
-
-	// 内存池:只剩自建
-	mem := agg.Nodes()
-	if len(mem) != 1 || mem[0].Source != subscription.SourceSelfHosted {
-		t.Fatalf("memory pool after purge = %+v, want only the self-hosted node", mem)
-	}
-
-	// DB 快照:只剩自建(否则重启后旧节点复活,等于没清)
-	db, err := st.LoadNodePool()
-	if err != nil {
-		t.Fatalf("LoadNodePool() error = %v", err)
-	}
-	if len(db) != 1 || db[0].Source != subscription.SourceSelfHosted {
-		t.Fatalf("db pool after purge = %+v, want only the self-hosted node", db)
-	}
-}
-
-// TestPurgeAirportNodes_Conflict 并发语义:有刷新任务进行中时拒绝清空(ErrPurgeConflict),
-// 刷新结束后放行。
-func TestPurgeAirportNodes_Conflict(t *testing.T) {
-	agg, st := newTestAggregator(t)
-	release := make(chan struct{})
-	srv := gatedSubscriptionServer(t, release)
-	if _, err := st.CreateAirport("慢机场", srv.URL); err != nil {
-		t.Fatalf("CreateAirport() error = %v", err)
-	}
-
-	jobID, _, started, err := agg.StartRefreshJob(store.RefreshTriggerManual)
-	if err != nil || !started {
-		t.Fatalf("StartRefreshJob() = started=%v err=%v, want running", started, err)
-	}
-
-	// 刷新进行中:清空必须被拒绝
-	if _, err := agg.PurgeAirportNodes(); !errors.Is(err, ErrPurgeConflict) {
-		t.Fatalf("PurgeAirportNodes() during refresh error = %v, want ErrPurgeConflict", err)
-	}
-
-	// 放行刷新,等终态后清空应成功
-	close(release)
-	waitJobStatus(t, st, jobID)
-
+	<-started
 	if _, err := agg.PurgeAirportNodes(); err != nil {
-		t.Fatalf("PurgeAirportNodes() after refresh error = %v", err)
+		t.Fatal(err)
+	}
+	current, err := st.GetAirportByID(airport.ID)
+	if err != nil || current.Revision <= airport.Revision {
+		t.Fatalf("clear did not invalidate fetch revision: %+v err=%v", current, err)
+	}
+	releaseNow()
+	waitJobTerminal(t, st, jobID, jobs.StatusFailed)
+	if got := agg.Nodes(); len(got) != 0 {
+		t.Fatalf("late fetch resurrected cleared contribution: %+v", got)
 	}
 }
 
-// TestPurgeAirportNodes_EmptyPool 空池清空是 no-op。
 func TestPurgeAirportNodes_EmptyPool(t *testing.T) {
 	agg, _ := newTestAggregator(t)
 	removed, err := agg.PurgeAirportNodes()
-	if err != nil {
-		t.Fatalf("PurgeAirportNodes() error = %v", err)
-	}
-	if removed != 0 {
-		t.Errorf("removed = %d, want 0", removed)
-	}
-	if got := len(agg.Nodes()); got != 0 {
-		t.Errorf("pool size = %d, want 0", got)
+	if err != nil || removed != 0 || len(agg.Nodes()) != 0 {
+		t.Fatalf("empty clear removed=%d err=%v", removed, err)
 	}
 }

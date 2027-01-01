@@ -136,7 +136,7 @@
                 v-model="settings.filter_whitelist"
                 type="textarea"
                 :rows="3"
-                placeholder="留空则不启用。非空时，只保留名称命中任一关键词的节点（自建节点豁免）。多个关键词用逗号或换行分隔。"
+                placeholder="留空则不启用。非空时，只保留名称命中任一关键词的节点。多个关键词用逗号或换行分隔。"
               />
               <span class="hint"
                 >地区白名单优先（按地区代码精确筛选）,关键词白名单次之（字符串匹配）。</span
@@ -151,7 +151,7 @@
                 v-model="settings.filter_keywords"
                 type="textarea"
                 :rows="4"
-                placeholder="名称命中任一关键词的节点将被剔除（自建节点豁免）。多个关键词用逗号或换行分隔。"
+                placeholder="名称命中任一关键词的节点将被剔除。多个关键词用逗号或换行分隔。"
               />
               <span class="hint">子串匹配、不区分大小写；改动即时对下一次订阅生效。</span>
             </el-form-item>
@@ -165,7 +165,7 @@
           <DirectEgressSettings />
         </el-tab-pane>
 
-        <el-tab-pane label="检测目标配置" name="detection">
+        <el-tab-pane v-if="authStore.isSuperAdmin" label="检测目标配置" name="detection">
           <DetectionTargets />
         </el-tab-pane>
 
@@ -219,7 +219,7 @@ const authStore = useAuthStore()
 // 超管专属 tab 对普通用户落到其首个可见 tab(逻辑在 useTabQuery)。
 const { activeTab } = useTabQuery(
   () => (authStore.isSuperAdmin ? 'security' : 'subscription'),
-  authStore.isSuperAdmin ? [] : ['security', 'alert', 'egress']
+  authStore.isSuperAdmin ? [] : ['security', 'alert', 'egress', 'detection']
 )
 
 const overridden = ref<Record<string, boolean>>({})

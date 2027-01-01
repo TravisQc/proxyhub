@@ -19,11 +19,10 @@ func TestUpsertAndGetUserQuota(t *testing.T) {
 	}
 
 	want := &UserQuota{
-		UserID:        u.ID,
-		MaxAirports:   3,
-		MaxEndpoints:  7,
-		XrayPortStart: 20000,
-		XrayPortEnd:   20099,
+		UserID:       u.ID,
+		MaxAirports:  3,
+		MaxEndpoints: 7,
+		MaxTemplates: 12,
 	}
 	if err := s.UpsertUserQuota(want); err != nil {
 		t.Fatalf("UpsertUserQuota() error = %v", err)
@@ -49,9 +48,8 @@ func TestUpsertAndGetUserQuota(t *testing.T) {
 	if got.MaxAirports != 10 || got.MaxEndpoints != 20 {
 		t.Errorf("after upsert got %+v, want MaxAirports=10 MaxEndpoints=20", got)
 	}
-	if got.XrayPortStart != 0 || got.XrayPortEnd != 0 {
-		t.Errorf("after upsert port range = %d-%d, want reset to 0-0",
-			got.XrayPortStart, got.XrayPortEnd)
+	if got.MaxTemplates != 0 {
+		t.Errorf("after upsert max templates = %d, want reset to 0", got.MaxTemplates)
 	}
 }
 
@@ -68,9 +66,7 @@ func TestUpsertUserQuota_Validation(t *testing.T) {
 		{"zero user id", &UserQuota{UserID: 0}},
 		{"negative airports", &UserQuota{UserID: u.ID, MaxAirports: -1}},
 		{"negative endpoints", &UserQuota{UserID: u.ID, MaxEndpoints: -1}},
-		{"negative port start", &UserQuota{UserID: u.ID, XrayPortStart: -1}},
-		{"negative port end", &UserQuota{UserID: u.ID, XrayPortEnd: -1}},
-		{"inverted range", &UserQuota{UserID: u.ID, XrayPortStart: 20100, XrayPortEnd: 20000}},
+		{"negative templates", &UserQuota{UserID: u.ID, MaxTemplates: -1}},
 	}
 	for _, tc := range cases {
 		if err := s.UpsertUserQuota(tc.quota); !errors.Is(err, ErrInvalidInput) {

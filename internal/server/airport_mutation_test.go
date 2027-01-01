@@ -52,13 +52,14 @@ func TestAirportMutation_RenameSurvivesRefreshAndPurge(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("rename: %d %s", w.Code, w.Body.String())
 	}
-	if len(before) != 1 || before[0].Source != "旧名" {
+	if len(before) != 1 || before[0].Source != "shared" || len(before[0].OriginIDs) != 1 || before[0].OriginIDs[0] != ap.ID {
 		t.Fatal("rename mutated a previously published snapshot")
 	}
 	assertActive := func() {
 		t.Helper()
 		pool := a.NodesForUser(scope.UserID)
-		if len(pool) != 1 || pool[0].Source != "新名" || pool[0].Stale {
+		view := s.personalNodeView(pool, scope.UserID)
+		if len(pool) != 1 || pool[0].ID != before[0].ID || view[0].Source != "新名" || pool[0].Stale {
 			t.Fatal("expected exactly one active node from the renamed manual airport")
 		}
 	}
@@ -73,8 +74,8 @@ func TestAirportMutation_RenameSurvivesRefreshAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertActive()
-	db, err := s.st.LoadNodePoolByUser(scope.UserID)
-	if err != nil || len(db) != 1 || db[0].Source != "新名" || db[0].Stale {
+	db, err := s.st.LoadSharedNodesForAirport(ap.ID)
+	if err != nil || len(db) != 1 || db[0].ID != before[0].ID || db[0].Stale {
 		t.Fatalf("renamed node missing in database: count=%d err=%v", len(db), err)
 	}
 }
@@ -102,7 +103,7 @@ func TestAirportMutation_ConflictKeepsSourceAndExplainsFailure(t *testing.T) {
 			t.Fatalf("want conflict with JSON error, got %d %s", w.Code, w.Body.String())
 		}
 	}
-	if pool := a.NodesForUser(scope.UserID); len(pool) != 1 || pool[0].Source != ap.Name {
+	if pool := s.personalNodeView(a.NodesForUser(scope.UserID), scope.UserID); len(pool) != 1 || pool[0].Source != ap.Name {
 		t.Fatal("conflict changed the live node source")
 	}
 }
@@ -120,7 +121,7 @@ func waitAirportMutationJob(t *testing.T, st *store.Store, id int64) {
 	t.Fatalf("job %d still running", id)
 }
 
-func TestAirportMutation_SingleRefreshConflictsWithFullAndRename(t *testing.T) {
+func TestAirportMutation_SingleRefreshConflictsWithFullAndFencesRename(t *testing.T) {
 	s, a, scope := airportMutationServer(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
@@ -158,7 +159,11 @@ func TestAirportMutation_SingleRefreshConflictsWithFullAndRename(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.handleUpdateAirport(w, airportMutationRequest(scope, ap.ID, `{"name":"改名"}`))
-	if w.Code != http.StatusConflict {
-		t.Errorf("rename during single: status=%d, want 409", w.Code)
+	if w.Code != http.StatusOK {
+		t.Errorf("rename during single: status=%d, want 200", w.Code)
+	}
+	updated, err := s.st.GetAirportByID(ap.ID)
+	if err != nil || updated.Revision <= ap.Revision {
+		t.Fatalf("rename did not fence old snapshot: %+v %v", updated, err)
 	}
 }

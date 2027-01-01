@@ -31,18 +31,15 @@ import (
 	"github.com/taliove/proxyhub/internal/region"
 	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
-	"github.com/taliove/proxyhub/internal/xraymgr"
 )
 
 // NodeSource 节点来源接口（由 Aggregator 实现）
 type NodeSource interface {
 	Nodes() []*subscription.Node
-	// NodesForUser 返回指定用户的节点池(ticket 07 多租户分片)。
-	// userID=0 返回全局池(与 Nodes 等价)。
+	// NodesForUser 返回同一共享目录;私人注解由调用方消费视图叠加。
 	NodesForUser(userID int64) []*subscription.Node
 	LastUpdate() time.Time
-	// LastUpdateForUser 返回指定用户池的最近刷新时刻(ticket 07)。
-	// userID=0 等价于 LastUpdate()。
+	// LastUpdateForUser 返回共享目录最近更新时间。
 	LastUpdateForUser(userID int64) time.Time
 	// StartRefreshJob 经 jobs 运行时发起全量刷新任务(trigger 记入 params)。
 	// 返回 jobs 行 id/任务 key/是否新启动;同 key 重复触发附加到进行中任务,
@@ -73,10 +70,10 @@ type NodeSource interface {
 	UpdateNodeIdentity(nodeKey, name, region string) bool
 	// UpdateNodeIdentityForUser 与 UpdateNodeIdentity 同语义,但写指定用户的池(ticket 07)。
 	UpdateNodeIdentityForUser(userID int64, nodeKey, name, region string) bool
-	// PurgeAirportNodes 一键清空机场节点(内存池+DB 双清,自建豁免,屏蔽/覆盖保留)。
+	// PurgeAirportNodes 撤回 URL 机场贡献,保留手动来源、身份、历史和私人引用。
 	// 有刷新任务进行中时返回 aggregator.ErrPurgeConflict(拒绝而非等待)。
 	PurgeAirportNodes() (int, error)
-	// PurgeAirportNodesForUser 与 PurgeAirportNodes 同语义,但只清指定用户的池(ticket 07)。
+	// PurgeAirportNodesForUser 保留调用签名,执行全站 URL 来源清空;HTTP 层仅允许超管。
 	PurgeAirportNodesForUser(userID int64) (int, error)
 	// ImportManualAirportNodes 手动机场粘贴导入入池(同步,非任务;
 	// 凭证红线:粘贴内容不进 jobs params/日志/落库,见 aggregator 实现)。
@@ -110,14 +107,9 @@ type Server struct {
 	// probeChecker 可在测试中替换为桩实现;写回池直接走 s.nodes(PoolWriter)。
 	probeChecker airporttest.HealthChecker
 	probeRuns    *probeRunRegistry
-	// self-node region resolution seams: real by default, overridable in tests
-	// to drive the suggest/save paths without touching DNS or the embedded DB.
+	// Resolver seams used by region-related tests.
 	lookupHost    func(host string) ([]string, error)
 	countryLookup func(ip string) (string, error)
-	// xrayMgr per-user Xray process manager (ticket 08). Wired via
-	// SetXrayManager by main; nil in tests that don't exercise the Xray
-	// surface. Handlers must nil-check before use.
-	xrayMgr *xraymgr.Manager
 	// captcha issues and verifies the login captcha (GET /api/captcha +
 	// the handleLogin gate). Tests swap in a deterministic stub.
 	captcha captchaService
@@ -323,13 +315,6 @@ func (s *Server) airportTestConflict(airportID int64) (string, bool) {
 	return "", false
 }
 
-// onExamComplete 体检自然完成的收口:落历史(带产出它的 jobs 任务 id,ticket 0022)
-// + 按该节点重算自动标签 + 空/Unknown地区回写。
-// 三步均为 best-effort:任一失败只记日志,不影响体检结果本身(下一场体检会再算)。
-// jobID=0 表示未关联(持久化退化或测试直调),落库后与旧数据同口径,查询侧走时间窗回退。
-// userID 为任务属主(ticket 07):写回时按它选择目标池与自建节点表;0 = 全局池。
-// source=backfill(补齐信息)额外把解锁/connectivity 写回 node_health 与内存池——
-// 列表的延迟/可用性/解锁列读 node_health,体检族此前不回写(空杠反馈的根因)。
 func (s *Server) onExamComplete(userID int64, nodeKey string, report detection.ExamReport, jobID int64) {
 	// 落历史维持"无稳定性段不落库"旧不变量;backfill 死节点报告(无稳定性段)
 	// 不落历史但仍走下方写回(拆开两件事,Check H1)。
@@ -358,6 +343,7 @@ func (s *Server) writebackBackfillHealth(userID int64, nodeKey string, report de
 	if report.Unlock != nil {
 		for _, r := range report.Unlock.Results {
 			r.NodeKey = nodeKey
+			r.StartedAt, r.CheckedAt, r.OptionsVersion = report.StartedAt, report.CheckedAt, report.OptionsVersion
 			results = append(results, r)
 		}
 	}
@@ -371,11 +357,11 @@ func (s *Server) writebackBackfillHealth(userID int64, nodeKey string, report de
 	results = append(results, detection.Result{
 		NodeKey:    nodeKey,
 		TargetName: "connectivity",
-		Available:  available,
-		Latency:    latency,
+		StartedAt:  report.StartedAt, CheckedAt: report.CheckedAt, OptionsVersion: report.OptionsVersion,
+		Available: available,
+		Latency:   latency,
 	})
 
-	// 节点名/来源从池取(自建节点也在池内,serve-time 合并口径)
 	var node *subscription.Node
 	for _, n := range s.nodes.NodesForUser(userID) {
 		if n.NodeKey() == nodeKey {
@@ -390,7 +376,7 @@ func (s *Server) writebackBackfillHealth(userID int64, nodeKey string, report de
 	if err := s.st.SaveDetectionResultsForUser(userID, results, name, source); err != nil {
 		s.logger.Warn("backfill: save detection results failed", "node_key", nodeKey, "error", err)
 	}
-	s.nodes.UpdateNodeTestResultForUser(userID, nodeKey, "real", available, latency, 0, 0, "", "")
+	s.writeTestObservation(userID, nodeKey, detection.TestResult{Mode: "real", Available: available, Latency: latency, StartedAt: report.StartedAt, CheckedAt: report.CheckedAt, OptionsVersion: report.OptionsVersion})
 }
 
 // findRunningJobID 反查进行中任务的 jobs 行 id(未归属分片,旧语义)。
@@ -432,7 +418,7 @@ func (s *Server) onSpeedtestComplete(userID int64, node *subscription.Node, resu
 	if err := s.st.SaveTestResultForUser(userID, node.NodeKey(), node.Name, node.Source, res); err != nil {
 		s.logger.Warn("save speedtest result failed", "node_key", node.NodeKey(), "error", err)
 	}
-	s.nodes.UpdateNodeTestResultForUser(userID, node.NodeKey(), "bandwidth", res.Available, res.Latency, res.DownMbps, res.UpMbps, "", "")
+	s.writeTestObservation(userID, node.NodeKey(), res)
 }
 
 // currentBandwidthUp 读池内节点当前上行带宽(未归属分片,旧语义)。
@@ -454,14 +440,10 @@ func (s *Server) currentBandwidthUpForUser(userID int64, nodeKey string) float64
 	return 0
 }
 
-// writebackRegionIfNeeded writes back node region from exam egress data.
-// Egress country code is the real exit point (ground truth), while GeoIP is just a guess.
-// Therefore, when egress data is available, ALWAYS overwrite the node's region with it,
-// even if the node already has a non-empty region value (which may be an incorrect GeoIP guess).
-// Nodes are updated in memory pool (airport nodes) or database (self-hosted nodes).
-// No egress data means no writeback. Best-effort: failures are logged but don't block exam completion.
-// userID 为属主(ticket 07):0 = 全局池;非 0 写该用户的池/自建节点表。
 func (s *Server) writebackRegionIfNeeded(userID int64, nodeKey string, report detection.ExamReport) {
+	if strings.HasPrefix(nodeKey, "node_") {
+		return
+	} // Shared region is read from the latest versioned exam fact.
 	// No egress info or no country code - cannot writeback
 	if report.Egress == nil || report.Egress.IPv4 == nil || report.Egress.IPv4.CountryCode == "" {
 		return
@@ -474,13 +456,6 @@ func (s *Server) writebackRegionIfNeeded(userID int64, nodeKey string, report de
 		return
 	}
 
-	// Try updating self-hosted node (database)
-	if err := s.updateSelfHostedNodeRegion(userID, nodeKey, countryCode); err != nil {
-		// 404 means node not in self-hosted table (may have been deleted or is airport node with refreshed pool), silently ignore
-		if err != store.ErrNotFound {
-			s.logger.Warn("writeback self-hosted node region failed", "nodeKey", nodeKey, "error", err)
-		}
-	}
 }
 
 // updateAirportNodeRegion attempts to update an airport node's region (memory pool, by traversing NodeSource).
@@ -496,60 +471,10 @@ func (s *Server) updateAirportNodeRegion(userID int64, nodeKey, countryCode stri
 		if n.NodeKey() != nodeKey {
 			continue
 		}
-		// Skip self-hosted nodes (handled by updateSelfHostedNodeRegion)
-		if n.Source == subscription.SourceSelfHosted {
-			return false
-		}
 		// Always overwrite region with egress country code
-		n.Region = countryCode
-		return true
+		return s.nodes.UpdateNodeIdentityForUser(userID, nodeKey, "", countryCode)
 	}
 	return false
-}
-
-// updateSelfHostedNodeRegion attempts to update a self-hosted node's region_code (database self_hosted_nodes table).
-// Located by server:port (NodeKey without SNI is sufficient for self-hosted nodes).
-// ALWAYS overwrites region with egress country code (egress is ground truth, existing region may be wrong GeoIP guess).
-// Returns store.ErrNotFound if not found.
-// 按属主(ticket 07)查表与更新,防止跨用户写串。
-func (s *Server) updateSelfHostedNodeRegion(userID int64, nodeKey, countryCode string) error {
-	nodes, err := s.st.ListAllSelfHostedNodesByUser(userID)
-	if err != nil {
-		return err
-	}
-	for _, n := range nodes {
-		if n.ToNode().NodeKey() != nodeKey {
-			continue
-		}
-		// Always overwrite region with egress country code
-		n.RegionCode = countryCode
-		if err := s.st.UpdateSelfHostedNodeForUser(userID, n); err != nil {
-			return err
-		}
-		// Sync memory pool region so /nodes reflects egress truth immediately
-		// (ticket 47); name unchanged here, pass empty to leave it.
-		s.syncSelfHostedNodeIdentityForUser(userID, nodeKey, "", countryCode)
-		return nil
-	}
-	return store.ErrNotFound
-}
-
-// syncSelfHostedNodeIdentity 兼容旧签名(ticket 07 前):写全局池(userID=0)。
-func (s *Server) syncSelfHostedNodeIdentity(nodeKey, name, regionCode string) {
-	s.syncSelfHostedNodeIdentityForUser(0, nodeKey, name, regionCode)
-}
-
-// syncSelfHostedNodeIdentityForUser pushes a self-hosted node's new name/region into the
-// memory pool by NodeKey, so the admin /nodes list reflects renames and region
-// writebacks immediately instead of waiting for the next aggregation refresh
-// (ticket 47). name/region empty means "leave that field". No-op if the pool has
-// no such node (self-hosted node not yet merged into the pool).
-// userID 为属主(ticket 07):写该用户的池;0 = 全局池。
-func (s *Server) syncSelfHostedNodeIdentityForUser(userID int64, nodeKey, name, regionCode string) {
-	if s.nodes == nil {
-		return
-	}
-	s.nodes.UpdateNodeIdentityForUser(userID, nodeKey, name, regionCode)
 }
 
 // RecoverJobs 重启恢复:把上次进程遗留的 running 任务恢复或标记中断。
@@ -599,12 +524,6 @@ func (s *Server) SetDetectionJobs(dj *DetectionServiceJobs) {
 	s.detectionJobs = dj
 }
 
-// SetXrayManager 注入每用户 Xray 进程管理器(main 接线;ticket 08)。
-// 幂等 setter,未接线时 Xray handler 返回 503。
-func (s *Server) SetXrayManager(m *xraymgr.Manager) {
-	s.xrayMgr = m
-}
-
 // examSweepInterval 体检任务 TTL 清扫周期。
 const examSweepInterval = time.Minute
 
@@ -649,13 +568,13 @@ func (s *Server) Handler() http.Handler {
 	// 再串 requireMFAEnrolled,未绑定 MFA 的会话同样进不了业务面)。
 	// 顺序即优先级:改密先于绑定 MFA(两者都欠时前端先跳改密页)。
 	guard := func(h http.HandlerFunc) http.HandlerFunc {
-		return s.requireAuth(s.requirePasswordChanged(s.requireMFAEnrolled(h)))
+		return s.requireAuth(s.requirePasswordChanged(s.requireMFAEnrolled(s.auditDelegatedResourceAccess(h))))
 	}
 	// 超管专属路由链:requireAuth + requirePasswordChanged + requireAdmin。普通用户 403;
 	// 首登未改密的超管同样先 403 去改密(改密入口 /api/me/password 已豁免,无锁死)。
 	// 提前声明:安全审计/批量解锁检测等超管面在路由表前段即引用。
 	adminGuard := func(h http.HandlerFunc) http.HandlerFunc {
-		return s.requireAuth(s.requirePasswordChanged(s.requireMFAEnrolled(s.requireAdmin(h))))
+		return s.requireAuth(s.requirePasswordChanged(s.requireMFAEnrolled(s.requireAdmin(s.auditDelegatedResourceAccess(h)))))
 	}
 	// 首登强改密的豁免面:must_change_password 会话被挡在业务路由外,但
 	// 读自身状态、改自己密码、登出必须可达,否则改密接口把自己锁死。
@@ -728,14 +647,6 @@ func (s *Server) Handler() http.Handler {
 	// 批量刷新名称：重跑地区识别+标准化
 	mux.HandleFunc("POST /api/nodes/refresh-names", guard(s.handleRefreshNames))
 
-	// 自建节点管理（增/改/删/启停）
-	mux.HandleFunc("GET /api/self-nodes", guard(s.handleListSelfNodes))
-	mux.HandleFunc("GET /api/self-nodes/suggest", guard(s.handleSuggestSelfNode))
-	mux.HandleFunc("POST /api/self-nodes", guard(s.handleCreateSelfNode))
-	mux.HandleFunc("PUT /api/self-nodes/{id}", guard(s.handleUpdateSelfNode))
-	mux.HandleFunc("DELETE /api/self-nodes/{id}", guard(s.handleDeleteSelfNode))
-	mux.HandleFunc("POST /api/self-nodes/{id}/toggle", guard(s.handleToggleSelfNode))
-
 	// 聚合器手动刷新
 	mux.HandleFunc("POST /api/aggregator/refresh", guard(s.handleManualRefresh))
 
@@ -743,13 +654,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/refresh/runs", guard(s.handleListRefreshRuns))
 	mux.HandleFunc("GET /api/refresh/runs/{id}", guard(s.handleGetRefreshRun))
 
-	// 节点解锁检测(批量,全局单例内存态 + 遍历合并池):超管专属。
-	// 按用户分片的收益低(结果按 node_key 全局共享)而重构成本高(spec-multi-tenant-isolation 遗留待决 3 的落地决策)。
-	mux.HandleFunc("POST /api/detection/trigger", adminGuard(s.handleTriggerDetection))
-	mux.HandleFunc("POST /api/detection/cancel", adminGuard(s.handleCancelDetection))
-	mux.HandleFunc("GET /api/detection/status", adminGuard(s.handleDetectionStatus))
+	mux.HandleFunc("POST /api/detection/trigger", guard(s.handleTriggerDetection))
+	mux.HandleFunc("POST /api/detection/cancel", guard(s.handleCancelDetection))
+	mux.HandleFunc("GET /api/detection/status", guard(s.handleDetectionStatus))
 
 	// 通用任务 API(任务中心)
+	mux.HandleFunc("GET /api/node-reference-issues", guard(s.handleNodeReferenceIssues))
+	mux.HandleFunc("PUT /api/shared-nodes/{nodeID}/disabled", adminGuard(s.handleSetSharedNodeDisabled))
 	mux.HandleFunc("GET /api/jobs", guard(s.handleListJobs))
 	mux.HandleFunc("GET /api/jobs/{id}", guard(s.handleGetJobDetail))
 	mux.HandleFunc("GET /api/jobs/{id}/result", guard(s.handleGetJobResult))
@@ -782,7 +693,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/nodes/override", guard(s.handleSetNodeOverride))
 	mux.HandleFunc("DELETE /api/nodes/override", guard(s.handleClearNodeOverride))
 	mux.HandleFunc("POST /api/nodes/cleanup", guard(s.handleCleanupNodes))
-	mux.HandleFunc("POST /api/nodes/purge-airport", guard(s.handlePurgeAirportNodes))
+	mux.HandleFunc("POST /api/nodes/purge-airport", adminGuard(s.handlePurgeAirportNodes))
 
 	// 名称槽位(ADR 0047 / issue #97):用户级统一命名层
 	mux.HandleFunc("GET /api/slots", guard(s.handleListSlots))
@@ -849,9 +760,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/speedtest/results/{id}", guard(s.handleDeleteSpeedtestResult))
 
 	// 每用户 Xray 实例(ticket 08):用户读自己的实例;超管读/重启任意用户实例
-	mux.HandleFunc("GET /api/me/xray", guard(s.handleGetMyXray))
-	mux.HandleFunc("GET /api/admin/users/{id}/xray", adminGuard(s.handleGetUserXray))
-	mux.HandleFunc("POST /api/admin/users/{id}/xray/restart", adminGuard(s.handleRestartUserXray))
 
 	// 用户管理(ticket 03,超管专属):列表/创建/详情/修改/启停/删除/重置密码。
 	// 走 requireAuth + requirePasswordChanged + requireAdmin 链(adminGuard 见路由表前段)。
@@ -908,7 +816,15 @@ func (s *Server) Handler() http.Handler {
 
 	// Site Path 边界：配置后仅 /<site-path>/ 下可达，其余一律 404；未配置则透传
 	// 整站拒止(拉取防护 ticket 03)：命中 scope=global 规则的来源一律 404，回环永远放行
-	return s.sitePathMiddleware(s.ipFilterMiddleware(mux))
+	apiRoutes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		if pattern == "" && strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+	return s.sitePathMiddleware(s.ipFilterMiddleware(apiRoutes))
 }
 
 // handleStatus 返回系统是否已初始化（前端据此决定进入向导还是登录）
@@ -935,6 +851,10 @@ func (s *Server) SetVersion(version, buildTime string) {
 
 // handleSPA 提供内嵌的 Vue 单页应用，支持前端路由的 history 模式回退
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		http.NotFound(w, r)
+		return
+	}
 	webRoot, err := fs.Sub(s.webFS, "web")
 	if err != nil {
 		http.Error(w, "frontend not built", http.StatusInternalServerError)
@@ -1111,11 +1031,6 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 订阅时过滤链:白名单 → 黑名单 → 机场屏蔽,自建节点全程豁免(见 ADR 0005/0009)。
-	// 与订阅测试/预览/实测共用同一条会下发集合管道(endpointDeliverableNodes,
-	// ADR 0028 决策 1):池 → 精选候选集替换 → 全局过滤链 → 端点条件 → 标准化 → 别名。
-	// 注意:不在此处对空池提前 503——管道内含 serve-time 合并自建节点,
-	// 全新装机仅配置自建节点时也必须能拉到订阅。
 	nodes := s.endpointDeliverableNodes(ep)
 	if len(nodes) == 0 {
 		// 过滤链过窄把节点池清空：与池未就绪同样返回 503，避免生成空订阅落到 500，
@@ -1971,14 +1886,18 @@ type unlockResultView struct {
 
 // nodeView 是节点对外暴露的只读视图（隐藏协议密钥等敏感字段）
 type nodeView struct {
-	Name        string `json:"name"`         // 机场原名
-	DisplayName string `json:"display_name"` // 标准化名（未标准化时为空）
-	Type        string `json:"type"`
-	Server      string `json:"server"` // 服务器地址（非敏感，展示用）
-	Port        int    `json:"port"`
-	Network     string `json:"network,omitempty"` // 传输方式 tcp/ws/grpc
-	TLS         bool   `json:"tls"`
-	SNI         string `json:"sni,omitempty"`
+	ProbeStatus    string `json:"probe_status"`
+	NodeID         string `json:"node_id"`
+	OriginCount    int    `json:"origin_count"`
+	GlobalDisabled bool   `json:"global_disabled"`
+	Name           string `json:"name"`         // 机场原名
+	DisplayName    string `json:"display_name"` // 标准化名（未标准化时为空）
+	Type           string `json:"type"`
+	Server         string `json:"server"` // 服务器地址（非敏感，展示用）
+	Port           int    `json:"port"`
+	Network        string `json:"network,omitempty"` // 传输方式 tcp/ws/grpc
+	TLS            bool   `json:"tls"`
+	SNI            string `json:"sni,omitempty"`
 	// 排障用协议参数(ticket 0016):数据早已落库,此前被视图裁剪。
 	// uuid/password 属凭证,仍不透出。
 	Cipher          string `json:"cipher,omitempty"`
@@ -2023,13 +1942,21 @@ type nodeView struct {
 // stabilityScores 为每个节点最近体检的稳定性分(可为 nil,表示不附带;无该 key 表示无体检记录)。
 func toNodeViews(nodes []*subscription.Node, blocked map[string]bool, unlockResults map[string][]store.DetectionResultView, nodeTags map[string][]string, stabilityScores map[string]int) []nodeView {
 	views := make([]nodeView, 0, len(nodes))
+	probeStatus := make(map[string]string)
+	for _, info := range detection.DefaultCoordinator().Running() {
+		if probeStatus[info.NodeID] != "running" {
+			probeStatus[info.NodeID] = info.Status
+		}
+	}
 	for _, n := range nodes {
 		key := n.NodeKey()
 		view := nodeView{
+			ProbeStatus: probeStatus[n.ID],
+			NodeID:      n.ID, OriginCount: len(n.OriginIDs), GlobalDisabled: n.GlobalDisabled,
 			Name: n.Name, DisplayName: n.DisplayName, Type: n.Type, Region: n.Region,
 			Server: n.Server, Port: n.Port, Network: n.Network, TLS: n.TLS, SNI: n.SNI,
 			Cipher: n.Cipher, AlterID: n.AlterID,
-			Plugin: n.Plugin, PluginOpts: n.PluginOpts,
+			Plugin:          n.Plugin,
 			GrpcServiceName: n.GrpcServiceName, GrpcAuthority: n.GrpcAuthority, Insecure: n.Insecure,
 			Source: n.Source, Latency: n.Latency, Available: n.Available,
 			NodeKey: key, Blocked: blocked[key], Stale: n.Stale,
@@ -2038,6 +1965,12 @@ func toNodeViews(nodes []*subscription.Node, blocked map[string]bool, unlockResu
 			DetectionFailDetail: n.DetectionFailDetail,
 			BandwidthDownMbps:   n.BandwidthDownMbps,
 			BandwidthUpMbps:     n.BandwidthUpMbps,
+		}
+		if view.ProbeStatus == "" {
+			view.ProbeStatus = "never"
+			if !n.LastCheck.IsZero() || !n.DetectionLastCheck.IsZero() || !n.BandwidthCheck.IsZero() {
+				view.ProbeStatus = "done"
+			}
 		}
 		// 最近检测时间:零值(从未检测)留 nil,JSON 省略键
 		if !n.DetectionLastCheck.IsZero() {
@@ -2103,10 +2036,29 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 
 	// 管理页展示全量池（含不可用/被屏蔽）并附标准化名，便于原名↔标准名对比（见 ADR 0012/0013）。
 	// 管理列表无端点上下文,用全局配置;名称槽位层与下发链同源叠加(WYSIWYG,ADR 0047)。
-	// serve-time 合并自建节点(同订阅下发路径):新建/编辑/禁用/删除即时可见,
-	// 不依赖下一轮聚合注入——聚合失败(如机场全挂)时自建节点照样出现在列表。
-	nodes := s.standardizeNodesForEndpoint(s.mergeSelfHosted(s.nodes.NodesForUser(effUID), effUID), nil, effUID)
+	nodes := s.standardizeNodesForEndpoint(s.personalNodeView(s.nodes.NodesForUser(effUID), effUID), nil, effUID)
 	nodes = s.applyNameSlots(nodes, effUID)
+	if value := r.URL.Query().Get("airport_id"); value != "" {
+		airportID, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || airportID <= 0 {
+			http.Error(w, "invalid airport_id", http.StatusBadRequest)
+			return
+		}
+		if _, err := s.st.GetAirportByIDForUser(effUID, airportID); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		selected := make([]*subscription.Node, 0, len(nodes))
+		for _, n := range nodes {
+			for _, originID := range n.OriginIDs {
+				if originID == airportID {
+					selected = append(selected, n)
+					break
+				}
+			}
+		}
+		nodes = selected
+	}
 	q := parseNodeQuery(r)
 	res := QueryNodes(nodes, blocked, q)
 
@@ -2200,72 +2152,10 @@ func parseNodeQuery(r *http.Request) NodeQuery {
 	}
 }
 
-// mergeSelfHosted 把启用的自建节点按"库配置为准 + 池健康覆盖"合并进节点池。
-//
-// 机场节点原样保留;池中自建节点整体丢弃、仅取其健康状态(Available/Latency/
-// LastCheck/DetectionLastCheck)做覆盖来源。自建节点最终由库(ListSelfHostedNodesByUser,
-// 仅启用)派生,保证编辑(协议/UUID/…)、禁用、删除都在下次订阅刷新即时生效;
-// 若池中有同 NodeKey 的真实健康状态则覆盖占位值。读库失败降级返回原池。
-// 不修改入参节点/底层数组(immutability):机场节点按引用保留,自建节点全部新建。
-// userID 为属主(ticket 07):0 = 全局池(不校验属主)。
-func (s *Server) mergeSelfHosted(nodes []*subscription.Node, userID int64) []*subscription.Node {
-	selfHosted, err := s.st.ListSelfHostedNodesByUser(userID)
-	if err != nil {
-		s.logger.Warn("list self hosted nodes failed, skipping serve-time merge", "error", err)
-		return nodes
-	}
-
-	health := make(map[string]*subscription.Node) // NodeKey → 池中旧自建节点(取健康)
-	result := make([]*subscription.Node, 0, len(nodes)+len(selfHosted))
-	for _, n := range nodes {
-		if n.Source == subscription.SourceSelfHosted {
-			health[n.NodeKey()] = n // 丢弃旧配置,仅留健康
-			continue
-		}
-		result = append(result, n) // 机场节点原样保留
-	}
-
-	for _, shn := range selfHosted {
-		node := shn.ToNode() // 库=权威配置
-		if h, ok := health[node.NodeKey()]; ok {
-			node.Available = h.Available
-			node.Latency = h.Latency
-			node.LastCheck = h.LastCheck
-			node.DetectionLastCheck = h.DetectionLastCheck
-			node.DetectionKind = h.DetectionKind // 判定来源随健康状态一并覆盖(ticket 0016)
-			// 失败原因与判定来源同生命周期,一并覆盖(ticket 0017)
-			node.DetectionFailReason = h.DetectionFailReason
-			node.DetectionFailDetail = h.DetectionFailDetail
-		}
-		result = append(result, node)
-	}
-	return result
-}
-
-// filteredNodes 对节点池应用订阅生成时过滤链（承接 ADR 0005/0009 + 2026-07-15 改动）：
-//
-//	精选候选集替换(非空 picks 则池∩精选,spec #70) → 白名单(非空则只留命中)
-//	→ 黑名单(剔除命中) → 机场屏蔽(剔除 NodeKey 命中)
-//	→ 可用性过滤 → 延迟阈值 → 去重/精选(NodesPerRegion)
-//
-// 自建节点在每道过滤内部均豁免（FailBack 安全网;端点级精选/条件是用户的显式
-// 取范围意图,不在豁免之列——与 conditions 同哲学)。任一数据源读取失败时降级跳过
-// 对应过滤——宁可多给节点，也不因设置/名单读不出而让订阅失效。
-//
-// 注意:节点池现在保留全量数据(含不可用/慢/重复),所有过滤在这里执行,刷新时不再砍节点。
-// userID 为属主(ticket 07):0 = 全局池,非 0 时自建节点合并只读该用户的。
-//
-// 本签名不带精选维度 = 未配置精选(零回归),等价于 filteredNodesWithPicks(..., nil)。
-// 生产调用方已迁往 filteredNodesForDelivery(宕机免疫口径,issue #101);
-// 本函数仅剩既有测试在用——新代码请勿再调,需要裸链时显式传 nil immuneKeys。
 func (s *Server) filteredNodes(nodes []*subscription.Node, userID int64) []*subscription.Node {
 	return s.filteredNodesWithPicks(nodes, userID, nil)
 }
 
-// filteredNodesWithPicks 是 filteredNodes 的带精选形态(spec #70 / issue #79):
-// picks 为该订阅地址的精选 NodeKey 集,nil/空 = 未配置(与 filteredNodes 完全一致);
-// 非空时插在过滤链最前(合并自建节点之后、各设置过滤之前)做候选集替换,
-// 屏蔽/stale 等既有过滤在其后天然仍剔除精选集中的禁用/下架节点。
 func (s *Server) filteredNodesWithPicks(nodes []*subscription.Node, userID int64, picks []store.NodePick) []*subscription.Node {
 	return s.filteredNodesChain(nodes, userID, picks, false, nil)
 }
@@ -2314,8 +2204,7 @@ func (s *Server) filteredNodesChainStats(nodes []*subscription.Node, userID int6
 		stages = append(stages, filterStageCount{Stage: stage, Count: len(nodes)})
 	}
 
-	// serve-time 合并自建节点:填补「新增后到下轮刷新前」的空档,并保证机场全挂时自建节点仍在。
-	nodes = s.mergeSelfHosted(nodes, userID)
+	nodes = s.personalNodeView(filterStaleNodes(nodes), userID)
 	record("pool")
 
 	// 端点级精选候选集替换(spec #70):过滤链最前,空精选短路(零回归)。
@@ -2383,11 +2272,11 @@ func (s *Server) filteredNodesChainStats(nodes []*subscription.Node, userID int6
 }
 
 // filterAvailableImmune 与 filter.FilterAvailable 同语义,但免疫节点豁免
-// (宕机仍下发,issue #101)。三态/自建豁免口径与原版逐条对齐。
+// (宕机仍下发,issue #101)。免疫不能绕过下架和全站禁用。
 func filterAvailableImmune(nodes []*subscription.Node, immune map[string]bool) []*subscription.Node {
 	var result []*subscription.Node
 	for _, node := range nodes {
-		if immune[node.NodeKey()] || node.Source == subscription.SourceSelfHosted || node.Available || node.Unchecked() {
+		if immune[node.NodeKey()] || node.Available || node.Unchecked() {
 			result = append(result, node)
 		}
 	}
@@ -2398,7 +2287,7 @@ func filterAvailableImmune(nodes []*subscription.Node, immune map[string]bool) [
 func filterLatencyImmune(nodes []*subscription.Node, maxLatency int, immune map[string]bool) []*subscription.Node {
 	var result []*subscription.Node
 	for _, node := range nodes {
-		if immune[node.NodeKey()] || node.Source == subscription.SourceSelfHosted || node.Latency <= maxLatency {
+		if immune[node.NodeKey()] || node.Latency <= maxLatency {
 			result = append(result, node)
 		}
 	}
@@ -2456,13 +2345,12 @@ func (s *Server) applyStandardization(nodes []*subscription.Node, standardize bo
 	if !standardize {
 		return nodes
 	}
-	abbrs, err := s.st.AirportAbbreviations()
+	abbrs, err := s.airportAbbreviationsForUser(userID)
 	if err != nil {
 		s.logger.Warn("build airport abbreviations failed, skipping standardization", "error", err)
 		return nodes
 	}
-	// 自建节点无机场简称,注入固定标签 SELF,使其也能套统一模板(见 2026-07-16 设计)
-	abbrs[subscription.SourceSelfHosted] = "SELF"
+	abbrs["shared"] = "SHARED"
 	regions, err := s.st.RegionInfoMap()
 	if err != nil {
 		s.logger.Warn("build region info failed, skipping standardization", "error", err)
@@ -2512,8 +2400,6 @@ func (s *Server) standardizeNodesForEndpoint(nodes []*subscription.Node, ep *sto
 	return s.applyStandardization(nodes, std, tmpl, userID)
 }
 
-// filterByRegionWhitelist 按地区白名单过滤节点。空白名单=全部通过;非空时只保留白名单地区节点。
-// 自建节点豁免（不受白名单约束）。
 func (s *Server) filterByRegionWhitelist(nodes []*subscription.Node, whitelistJSON string) []*subscription.Node {
 	if whitelistJSON == "" {
 		return nodes // 设置项不存在，跳过
@@ -2536,11 +2422,6 @@ func (s *Server) filterByRegionWhitelist(nodes []*subscription.Node, whitelistJS
 
 	result := make([]*subscription.Node, 0, len(nodes))
 	for _, n := range nodes {
-		// 自建节点豁免
-		if n.Source == subscription.SourceSelfHosted {
-			result = append(result, n)
-			continue
-		}
 		// 机场节点按地区过滤
 		if allowed[n.Region] {
 			result = append(result, n)
@@ -2549,17 +2430,12 @@ func (s *Server) filterByRegionWhitelist(nodes []*subscription.Node, whitelistJS
 	return result
 }
 
-// filterBlockedNodes 剔除命中屏蔽名单的机场节点；自建节点豁免。返回新切片，不修改入参。
 func filterBlockedNodes(nodes []*subscription.Node, blocked map[string]bool) []*subscription.Node {
 	if len(blocked) == 0 {
 		return nodes
 	}
 	result := make([]*subscription.Node, 0, len(nodes))
 	for _, n := range nodes {
-		if n.Source == subscription.SourceSelfHosted {
-			result = append(result, n)
-			continue
-		}
 		if !blocked[n.NodeKey()] {
 			result = append(result, n)
 		}
@@ -2572,7 +2448,7 @@ func filterBlockedNodes(nodes []*subscription.Node, blocked map[string]bool) []*
 func filterStaleNodes(nodes []*subscription.Node) []*subscription.Node {
 	result := make([]*subscription.Node, 0, len(nodes))
 	for _, n := range nodes {
-		if !n.Stale {
+		if !n.Stale && !n.GlobalDisabled {
 			result = append(result, n)
 		}
 	}
@@ -2623,7 +2499,7 @@ func (s *Server) upstreamHostsForNodes(ep *store.Endpoint, nodes []*subscription
 	// serverDomains[来源] = 该来源池内节点的 server 域名集合(hosts 键白名单)
 	serverDomains := make(map[string]map[string]bool)
 	for _, n := range nodes {
-		if n.Source == "" || n.Source == subscription.SourceSelfHosted {
+		if n.Source == "" || n.ID != "" {
 			continue
 		}
 		if serverDomains[n.Source] == nil {

@@ -3,7 +3,7 @@
        精选配置损坏(issue #91):后端 picks_error 标记,红色警示 + 悬停说明 -->
   <el-tooltip
     :disabled="!broken"
-    content="精选配置已损坏，当前按全量下发；请重新选择精选节点。"
+    content="精选配置已损坏，当前保持原范围限制；请重新选择精选节点。"
     placement="top"
   >
     <el-tag :type="tagType" size="small" class="picks-tag" @click="emit('open')">

@@ -4,24 +4,21 @@
       <template #title>
         <div class="detect-alert-row">
           <span>正在检测节点解锁状态……</span>
-          <el-button size="small" @click="emit('cancel-detect')">取消</el-button>
+          <el-button size="small" @click="emit('cancel-detect')">停止查看</el-button>
         </div>
       </template>
     </el-alert>
 
     <div class="quick-tabs">
-      <!-- 快捷 Tab(issue #83):自建专区一键可达(复用 source=自建 筛选与 SELF_HOSTED 常量,
-           与 ?tab=self 深链同语义)+ 已收藏快捷项;计数来自当前行集(未筛选口径) -->
+      <!-- 快捷筛选仅影响本人节点视图。 -->
       <el-radio-group :model-value="quickTab" @change="onQuickTab">
         <el-radio-button value="all">全部</el-radio-button>
-        <el-radio-button value="self">自建节点 ({{ selfCount }})</el-radio-button>
         <el-radio-button value="favorite">已收藏 ({{ favoriteCount }})</el-radio-button>
       </el-radio-group>
     </div>
 
     <div class="filter-bar">
       <el-select v-model="source" placeholder="来源" clearable filterable class="ctl-md">
-        <el-option label="自建节点" :value="SELF_HOSTED" />
         <el-option v-for="s in sources" :key="s" :label="s" :value="s" />
       </el-select>
       <el-select v-model="region" placeholder="地区" clearable filterable class="ctl-region">
@@ -89,7 +86,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ArrowDown, ArrowUp } from '@element-plus/icons-vue'
-import { NODE_TYPES, SELF_HOSTED } from '../utils'
+import { NODE_TYPES } from '../utils'
 import type { RegionItem } from '../composables/useNodePool'
 import { applyQuickTab, quickTabOf, type NodeQuickTab } from '../composables/useNodeFavorites'
 import type { ScoreLevel } from '@/components/exam/stability'
@@ -117,7 +114,6 @@ defineProps<{
   unlockTargets: string[]
   detecting: boolean
   // 快捷 Tab 计数(未筛选口径,由父层从全量行集派生)
-  selfCount: number
   favoriteCount: number
 }>()
 

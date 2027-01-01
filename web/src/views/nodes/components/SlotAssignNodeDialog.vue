@@ -24,10 +24,10 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { readSlotConflict, updateSlot, type NameSlot } from '@/api/slots'
 import { apiErrorMessage } from '../utils'
-import type { UnifiedNode } from '../selfmerge'
+import type { Node as UnifiedNode } from '@/types'
 
 const props = defineProps<{
-  // 指派候选:统一行集(机场+自建)
+  // 指派候选:共享节点的本人视图
   nodes: UnifiedNode[]
 }>()
 

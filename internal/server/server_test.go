@@ -44,22 +44,9 @@ type fakeNodes struct {
 func (f *fakeNodes) Nodes() []*subscription.Node { return f.nodes }
 func (f *fakeNodes) LastUpdate() time.Time       { return time.Now() }
 
-// ticket 07 multi-tenant stubs: delegate to legacy single-user behavior.
-// NodesForUser 按节点 UserID 过滤:UserID=0(未归属/测试夹具)或与请求 userID 相同的保留;
-// userID<=0 视为全局视角,不过滤。其余 ForUser 桩仍委托旧单用户行为。
-func (f *fakeNodes) NodesForUser(userID int64) []*subscription.Node {
-	if userID <= 0 {
-		return f.nodes
-	}
-	out := make([]*subscription.Node, 0, len(f.nodes))
-	for _, n := range f.nodes {
-		if n.UserID == 0 || n.UserID == userID {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-func (f *fakeNodes) LastUpdateForUser(userID int64) time.Time { return time.Now() }
+// Every user reads the same catalog; private overlays are applied by handlers.
+func (f *fakeNodes) NodesForUser(_ int64) []*subscription.Node { return f.nodes }
+func (f *fakeNodes) LastUpdateForUser(userID int64) time.Time  { return time.Now() }
 
 func (f *fakeNodes) StartRefreshJob(trigger string) (int64, string, bool, error) {
 	f.lastTrigger = trigger
@@ -153,25 +140,26 @@ func (f *fakeNodes) UpdateNodeIdentityForUser(userID int64, nodeKey, name, regio
 	return false
 }
 
-// PurgeAirportNodes 测试 mock：剔除机场节点、保留自建节点，与真实 Aggregator 行为一致。
+// PurgeAirportNodes withdraws URL snapshots while preserving the catalog.
 func (f *fakeNodes) PurgeAirportNodes() (int, error) {
 	return f.PurgeAirportNodesForUser(0)
 }
 
 // PurgeAirportNodesForUser ticket 07 多租户桩:与 PurgeAirportNodes 同语义。
-func (f *fakeNodes) PurgeAirportNodesForUser(userID int64) (int, error) {
+func (f *fakeNodes) PurgeAirportNodesForUser(_ int64) (int, error) {
 	if f.purgeErr != nil {
 		return 0, f.purgeErr
 	}
-	var kept []*subscription.Node
-	for _, n := range f.nodes {
-		if n.Source == subscription.SourceSelfHosted {
-			kept = append(kept, n)
-		}
+	before := len(filterStaleNodes(f.nodes))
+	if err := f.st.ClearURLAirportSnapshots(); err != nil {
+		return 0, err
 	}
-	removed := len(f.nodes) - len(kept)
-	f.nodes = kept
-	return removed, nil
+	nodes, err := f.st.LoadSharedNodePool()
+	if err != nil {
+		return 0, err
+	}
+	f.nodes = nodes
+	return before - len(filterStaleNodes(nodes)), nil
 }
 
 // ImportManualAirportNodes 测试 mock:追加节点入池,模拟真实 Aggregator 的 upsert 语义。
@@ -569,33 +557,21 @@ func authCookie(t *testing.T, h http.Handler) *http.Cookie {
 	return nil
 }
 
-// keywordNodes 返回一组用于关键词过滤测试的节点:干净机场节点 / 命中黑名单机场节点 / 命中黑名单但豁免的自建节点
+// keywordNodes covers keyword filtering for URL and manual airport contributions.
 func keywordNodes() []*subscription.Node {
 	return []*subscription.Node{
 		{Name: "香港优选", Type: "ss", Server: "1.1.1.1", Port: 8388,
 			Cipher: "aes-256-gcm", Password: "p", Available: true, Source: "机场A"},
 		{Name: "剩余流量GB", Type: "ss", Server: "2.2.2.2", Port: 8388,
 			Cipher: "aes-256-gcm", Password: "p", Available: true, Source: "机场A"},
-		{Name: "自建官网", Type: "ss", Server: "3.3.3.3", Port: 8388,
-			Cipher: "aes-256-gcm", Password: "p", Available: true, Source: subscription.SourceSelfHosted},
+		{Name: "手动官网", Type: "ss", Server: "3.3.3.3", Port: 8388,
+			Cipher: "aes-256-gcm", Password: "p", Available: true, Source: "手动机场"},
 	}
 }
 
 func TestSubscription_AppliesKeywordFilter(t *testing.T) {
 	srv, st := newTestServer(t, keywordNodes())
 	h := srv.Handler()
-	// Seed DB with self-hosted node (DB-authoritative after mergeSelfHosted)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name:     "自建官网",
-		Protocol: "ss",
-		Server:   "3.3.3.3",
-		Port:     8388,
-		Cipher:   "aes-256-gcm",
-		Password: "p",
-		Enabled:  true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
 	if err := st.SaveSystemSettings(map[string]string{"filter_keywords": "剩余流量,官网"}); err != nil {
 		t.Fatalf("SaveSystemSettings: %v", err)
 	}
@@ -616,27 +592,15 @@ func TestSubscription_AppliesKeywordFilter(t *testing.T) {
 	if !strings.Contains(body, "香港优选") {
 		t.Errorf("clean node missing from /sub")
 	}
-	// 自建节点名命中 "官网" 但必须豁免
-	if !strings.Contains(body, "自建官网") {
-		t.Errorf("self-hosted node (matches '官网') must be exempt and present")
+	// Manual contributions cannot bypass the keyword blacklist.
+	if strings.Contains(body, "手动官网") {
+		t.Errorf("manual airport node bypassed the keyword blacklist")
 	}
 }
 
 func TestEndpointPreview_WYSIWYGAndNoPullRecorded(t *testing.T) {
 	srv, st := newTestServer(t, keywordNodes())
 	h := srv.Handler()
-	// Seed DB with self-hosted node (DB-authoritative after mergeSelfHosted)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name:     "自建官网",
-		Protocol: "ss",
-		Server:   "3.3.3.3",
-		Port:     8388,
-		Cipher:   "aes-256-gcm",
-		Password: "p",
-		Enabled:  true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
 	st.SaveSystemSettings(map[string]string{"filter_keywords": "剩余流量"})
 	ep, _ := st.CreateEndpoint("dev")
 	cookie := authCookie(t, h)
@@ -661,7 +625,7 @@ func TestEndpointPreview_WYSIWYGAndNoPullRecorded(t *testing.T) {
 		t.Fatalf("unmarshal preview response: %v", err)
 	}
 
-	// 3 个节点剔除 1 个命中黑名单的机场节点 → 剩 2(含豁免的自建节点)
+	// Only one name matches this blacklist, leaving two shared candidates.
 	if resp.Count != 2 {
 		t.Errorf("count = %d, want 2", resp.Count)
 	}
@@ -733,46 +697,7 @@ func TestSubscription_EmptyAfterKeywordFilterReturns503(t *testing.T) {
 	}
 }
 
-// 池空但存在启用的自建节点时,/sub 不应在 serve-time 合并前提前 503。
-// 全新装机只有自建节点的场景必须与订阅测试接口口径一致(ADR 0028 决策 1:所见即所得)。
-// 修复前:handleSubscription 在 mergeSelfHosted 之前就对空池返回 503,订阅测试却报 valid。
-func TestSubscription_OnlySelfHostedWhenPoolEmpty(t *testing.T) {
-	// 聚合池完全为空(全新装机、尚未跑过刷新)
-	srv, st := newTestServer(t, nil)
-	h := srv.Handler()
-
-	// 直接落库一条启用的自建节点(全零 UUID + example.com,不触真实凭证)
-	if err := st.CreateSelfHostedNode(&store.SelfHostedNode{
-		Name:     "自建-VLESS",
-		Protocol: "vless",
-		Server:   "selfhosted.example.com",
-		Port:     443,
-		UUID:     "00000000-0000-0000-0000-000000000000",
-		Enabled:  true,
-	}); err != nil {
-		t.Fatalf("CreateSelfHostedNode: %v", err)
-	}
-
-	ep, err := st.CreateEndpointForUser(0, "dev")
-	if err != nil {
-		t.Fatalf("CreateEndpoint: %v", err)
-	}
-
-	req := httptest.NewRequest("GET", "/sub/"+ep.Path+"?token="+ep.Token+"&format=clash", nil)
-	req.RemoteAddr = "1.2.3.4:5678"
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 when only self-hosted nodes exist (body: %s)", w.Code, w.Body.String())
-	}
-	if body := w.Body.String(); !strings.Contains(body, "自建-VLESS") {
-		t.Errorf("subscription should contain self-hosted node name, got: %s", body)
-	}
-}
-
-// 池空且无任何自建节点时,仍应由过滤链末尾的二次 503 兜底(语义不变)。
-func TestSubscription_EmptyPoolAndNoSelfHostedReturns503(t *testing.T) {
+func TestSubscription_EmptyPoolReturns503(t *testing.T) {
 	srv, st := newTestServer(t, nil)
 	h := srv.Handler()
 	ep, err := st.CreateEndpointForUser(0, "dev")

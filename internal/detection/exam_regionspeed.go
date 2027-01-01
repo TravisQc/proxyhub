@@ -162,7 +162,7 @@ func (d *Detector) defaultRegionSpeedProbe(node *subscription.Node) (RegionSpeed
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Transport: &http.Transport{DialContext: adapter.DialContext}}
+	client := &http.Client{Transport: d.probeTransport(&http.Transport{DialContext: adapter.DialContext})}
 	downSlice := time.Duration(regionSliceDurationSec) * time.Second
 	downHard := time.Duration(regionHardTimeoutSec) * time.Second
 	return func(ctx context.Context, r Region) RegionResult {

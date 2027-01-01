@@ -81,7 +81,7 @@ type ExamReport struct {
 
 ### 实时体检(SSE)
 
-`GET /api/nodes/exam/stream?node_key=...`(或 `self_node_id=...`)建一个节点会话,按 [ADR 0017](adr/0017-exam-orchestration-serial-stability-exclusive.md) / [ADR 0020](adr/0020-exam-egress-first-and-shortcircuit.md) 的串行顺序(出网 -> 稳定性 -> 多地域 -> 解锁)跑,分段推事件:
+`GET /api/nodes/exam/stream?node_key=...`建一个节点会话,按 [ADR 0017](adr/0017-exam-orchestration-serial-stability-exclusive.md) / [ADR 0020](adr/0020-exam-egress-first-and-shortcircuit.md) 的串行顺序(出网 -> 稳定性 -> 多地域 -> 解锁)跑,分段推事件:
 
 ```
 egress(逐类) -> section_done(egress)
@@ -91,7 +91,7 @@ egress(逐类) -> section_done(egress)
   -> unlock_result(逐目标) -> section_done(unlock) -> done
 ```
 
-**成功完成**才落一条历史;中途失败/取消/出网短路**不落盘**。体检不再绑死在 SSE 请求上,而是长在通用异步任务运行时(见 [ADR 0019](adr/0019-generic-async-jobs-runtime.md))上:后台任务化、多客户端可附加同一场体检、进程重启有恢复语义。落历史/重算标签/回写地区在任务 `OnComplete` 收口(`onExamComplete`),消除取消到达时刻的竞态。
+**成功完成且含稳定性段**才进入体检历史;中途失败/取消不发布测量,出网短路不进入体检历史。体检不再绑死在 SSE 请求上,而是长在通用异步任务运行时(见 [ADR 0019](adr/0019-generic-async-jobs-runtime.md))上:后台任务化、多客户端可附加同一场体检、进程重启有恢复语义。共享执行由独立收口观察器持久化公共结果并重算标签,全部私人等待者退出后仍可完成发布;私人 `OnComplete` 的相同执行写回按节点、类型、配置版本和执行起点幂等。成功终态须等待公共事实持久化成功。无稳定性段的已完成报告只保留公共探测事实及适用的健康/解锁结果。
 
 ### 批量体检
 
@@ -103,7 +103,7 @@ egress(逐类) -> section_done(egress)
 
 - 表 `exam_history(id, node_key, report_json, created_at)`(迁移 `010_exam_history.sql`)。
 - 写入后**修剪该节点至最近 50 条**(`SaveExamHistory`,`id` 倒序保留 50,其余删)。
-- 查询:`GET /api/nodes/exam/latest`(最近一次,无历史返回 JSON `null`)、`GET /api/nodes/exam/history`(时间倒序全量,无历史返回 `[]`)。两者缺 `node_key`/`self_node_id` 返回 400。
+- 查询:`GET /api/nodes/exam/latest`(最近一次,无历史返回 JSON `null`)、`GET /api/nodes/exam/history`(时间倒序全量,无历史返回 `[]`)。两者缺 node_id(旧字段 node_key)返回 400。
 
 ## 体检总分
 
@@ -119,7 +119,7 @@ egress(逐类) -> section_done(egress)
 - **默认序列化不含任何 IP**:出口 IP、入口 IP(节点 server 地址,高敏)、出口 DNS 仅在显式开启全量版时才出现。入口 IP 经参数传入,不在报告数据里。
 - UUID/密码等凭证类字段永不出现在卡片上。
 
-节点分享另有二维码入口:节点行/抽屉可出该节点分享 URI(机场节点用订阅解析出的原始链接,自建节点经生成器产出)的二维码,扫码即导入单节点;无链接时降级为不显示入口而非报错。
+节点分享另有二维码入口:节点行/抽屉可出该节点分享 URI(共享节点按完整连接配置生成,不回放含私人片段的原始链接)的二维码,扫码即导入单节点;无链接时降级为不显示入口而非报错。
 
 ## 前端展示
 
@@ -144,33 +144,18 @@ egress(逐类) -> section_done(egress)
 
 节点刷新时,通过 `internal/subscription.MergePool` 将旧池节点的状态合并到新池。匹配键为 `NodeKey()`(`server:port[:SNI]`),合并规则:
 
-### Carry-Forward 字段清单
+### 共享身份与事实保留
 
-从旧节点保留到新节点的字段(新节点 fetch 不提供):
+连接参数变更产生新的 node_id;同配置来源新增、改名、撤回与回归不改变身份。共享连接配置、来源存续、全站禁用和检测事实分开存储,检测完成仅追加事实,不会恢复已撤回来源。
 
-- **检测状态**:`DetectionLastCheck` / `Available` / `Latency` — 真实检测确认过的可用性与延迟,不被 TCP 快速判定覆盖
-- **带宽结果**:`BandwidthDownMbps` / `BandwidthUpMbps` / `BandwidthCheck` — 最近一次带宽测试结果
-- **用户覆盖**:`DisplayName` 覆盖(来自 `node_overrides` 表,通过 `aggregator.execute` 应用) — 机场节点用户改名/改地区跨刷新保留
+服务器侧健康、延迟、带宽、目标解锁、体检与监控样本按 node_id 存储;旧地址键历史不能证明配置归属时只留在旧用户作用域,不抢占共享最新状态。个人别名、地区覆盖与浏览器本机实测保持私有。
 
-### 不 Carry-Forward 的字段
+### 统一队列与取消
 
-从新节点覆盖的字段(fetch 提供,每轮更新):
+协调器按 node_id、检测类型与冻结技术配置版本合并排队/运行中的执行。共享执行独立于任一请求的等待上下文,多入口物理探针共用有界并发预算,深度体检的内部探针也占用该预算,父编排不占预算。队满明确可重试,排队状态可追踪。
 
-- **连接参数**:`Server` / `Port` / `Password` / `UUID` / `Network` / `TLS` / `SNI` / 所有协议特定字段 — 机场可能更新节点配置,必须用新值
-- **原始元数据**:`Name`(机场原名) / `Region`(地区识别结果,每轮重跑) / `Source` / `AirportID`
+私人父任务以属主隔离,同时记录真实操作者与共享请求关联。停止观看/取消私人父任务只退订等待;共享取消仅限超管,全部附加者会收到取消终态。重启后排队和运行中的共享任务标中断,允许重新提交,不写故障事实。
 
-### Stale 生命周期
+全局目标、并发、超时与直连出口仅由超管配置。执行提交时冻结完整技术上下文并计算版本;结果带开始/完成时间与版本,旧结果可以进入历史,不会覆盖较新有效判定。TCP 与真实请求保留不同类型,沿用真实判定优先规则。
 
-机场订阅本轮未返回的节点(fetch 结果中无匹配 NodeKey):
-
-1. **标记阶段**:`Stale=true`,`LastSeen` 保持上次出现时间,节点仍留在池中(不删除)
-2. **订阅排除**:serve-time 订阅生成(`internal/subscription/generator.go`)过滤掉 `Stale=true` 节点,不下发给客户端
-3. **状态页可见**:前端节点列表显示 stale 标记(置灰行),用户可查看完整信息与历史
-4. **手动清理**:通过 `/api/nodes/cleanup` 批量屏蔽或删除,需用户二次确认
-5. **不自动过期**:不实现定时 GC,避免误删用户仍想保留测试的节点
-
-**自建节点永不 stale**:不来自 fetch,由 `internal/subscription.InjectSelfNodes` 注入,用户通过 `self_nodes` 表显式管理启停/删除。
-
-### 深度体检结果不混入节点快照
-
-多地域测速(`RegionSpeedMetrics`)与解锁判定(`UnlockMetrics`)属于深度体检(`ExamReport`),存储在独立表 `exam_history`,不写入 `nodes` 表,不参与 carry-forward。节点快照只保留轻量检测状态(可用性/延迟/带宽),深度体检有独立历史查询接口(`/api/nodes/exam/history`)。
+下架与全站禁用先于个人精选、槽位与免疫排除;历史仍可查看。完整存储与调度规则见 [共享池设计](design-shared-node-pool.md)。

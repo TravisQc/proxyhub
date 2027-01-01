@@ -1,6 +1,6 @@
 // 任务中心纯逻辑:kind 中文名映射、状态展示元数据、游标进度解析。
 // 无框架依赖,便于 vitest 覆盖。
-import type { JobStatus } from '@/api/jobs'
+import type { Job, JobStatus } from '@/api/jobs'
 import { parseAirportTestCursor } from '@/composables/useAirportTest'
 
 // KIND_LABELS 任务 kind -> 中文名。未知 kind 回落到原始值(见 kindLabel)。
@@ -8,6 +8,9 @@ import { parseAirportTestCursor } from '@/composables/useAirportTest'
 // batch_stability = 出网+稳定性,batch_speedtest = 快速测速,batch_exam = 深度体检;
 // 单节点对应 exam(深度体检)/ exam_stability(出网+稳定性)。
 const KIND_LABELS: Record<string, string> = {
+  shared_probe: '共享节点检测',
+  scheduled_batch_exam: '定时全站体检',
+  automatic_health: '自动健康检查',
   exam: '深度体检',
   exam_stability: '出网+稳定性',
   batch_exam: '深度体检',
@@ -34,6 +37,7 @@ export interface StatusMeta {
 
 // STATUS_META 每个状态的展示元数据。
 const STATUS_META: Record<JobStatus, StatusMeta> = {
+  queued: { label: '排队中', tag: 'info', running: true },
   running: { label: '运行中', tag: 'primary', running: true },
   done: { label: '已完成', tag: 'success', running: false },
   failed: { label: '失败', tag: 'danger', running: false },
@@ -86,6 +90,8 @@ export function parseCursor(cursor: string | undefined): number | null {
 
 // JobParams 任务启动参数(jobs 表 params_json 的已知子集)。
 export interface JobParams {
+  node_id?: string
+  kind?: string
   node_keys?: string[]
   scope?: string // "all" / "query" / "selected"(2026-07 起写入；旧任务无此字段)
   trigger?: string // refresh kind: manual / scheduled / startup
@@ -93,12 +99,12 @@ export interface JobParams {
   airport_name?: string // refresh 单机场（展示用）
 }
 
-// parseJobParams 解析 params JSON 串;空/非法返回 null。
-export function parseJobParams(params: string | undefined): JobParams | null {
+// parseJobParams 读取参数对象,兼容旧接口的 JSON 串;空/非法返回 null。
+export function parseJobParams(params: Job['params']): JobParams | null {
   if (!params) return null
   try {
-    const p = JSON.parse(params) as JobParams | null
-    return p && typeof p === 'object' ? p : null
+    const p = typeof params === 'string' ? JSON.parse(params) : params
+    return p && typeof p === 'object' && !Array.isArray(p) ? p : null
   } catch {
     return null
   }
@@ -107,8 +113,14 @@ export function parseJobParams(params: string | undefined): JobParams | null {
 // scopeLabel 生成任务范围的可读标识(替代裸 key 展示)。
 // batch 类任务:优先读 params.scope;旧任务(无 scope)回退 node_keys 长度启发式——
 // 空列表推定"全部节点",非空只说"N 个节点"(不妄断"选中",exam 全量会展开为完整列表)。
-export function scopeLabel(job: { kind: string; key: string; params?: string }): string {
+export function scopeLabel(job: { kind: string; key: string; params?: Job['params'] }): string {
   switch (job.kind) {
+    case 'shared_probe':
+      return '共享节点'
+    case 'automatic_health':
+      return '机场贡献节点'
+    case 'scheduled_batch_exam':
+      return '全站节点'
     case 'batch_detection':
     case 'batch_latency':
     case 'batch_stability':
@@ -150,8 +162,10 @@ const TRIGGER_LABELS: Record<string, string> = {
 
 // jobTrigger 归一化任务来源标签;refresh 读 params.trigger,retag_all 是晚间
 // 定时调度固定归"定时",其余 kind 都是用户手动发起归"手动"。
-export function jobTrigger(job: { kind: string; params?: string }): string {
-  if (job.kind === 'retag_all') return '定时'
+export function jobTrigger(job: { kind: string; params?: Job['params'] }): string {
+  if (job.kind === 'retag_all' || job.kind === 'scheduled_batch_exam') return '定时'
+  if (job.kind === 'automatic_health') return '来源更新'
+  if (job.kind === 'shared_probe') return '共享调度'
   if (job.kind !== 'refresh') return '手动'
   const t = parseJobParams(job.params)?.trigger
   return (t && TRIGGER_LABELS[t]) || '手动'

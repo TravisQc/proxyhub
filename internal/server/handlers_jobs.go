@@ -7,11 +7,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/taliove/proxyhub/internal/detection"
 	"github.com/taliove/proxyhub/internal/jobs"
 )
 
 // JobInfo 通用任务信息(供任务中心展示)。
 type JobInfo struct {
+	Scope     jobs.Scope      `json:"scope"`
+	Attached  bool            `json:"attached"`
 	ID        int64           `json:"id"`
 	Kind      string          `json:"kind"`
 	Key       string          `json:"key"`
@@ -59,6 +62,13 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	attachments, err := s.st.Jobs().AttachmentFlags(scope.UserID)
+	if err != nil {
+		s.logger.Error("load job attachments failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
 	// 筛选与转换
 	var jobs []JobInfo
 	for _, rec := range records {
@@ -71,6 +81,8 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		jobs = append(jobs, JobInfo{
+			Scope:     rec.Scope,
+			Attached:  attachments[rec.ID],
 			ID:        rec.ID,
 			Kind:      rec.Kind,
 			Key:       rec.Key,
@@ -104,6 +116,29 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 
 	scope, ok := s.mustUserScope(w, r)
 	if !ok {
+		return
+	}
+	if kind == "shared_probe" {
+		if !s.requireSuperAdmin(w, r) {
+			return
+		}
+		parts := strings.Split(key, "/")
+		if len(parts) != 3 || !detection.DefaultCoordinator().Cancel(parts[0], parts[1], parts[2]) {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "no active shared probe"})
+			return
+		}
+		writeJSON(w, map[string]string{"status": "cancelled"})
+		return
+	}
+	if kind == "scheduled_batch_exam" {
+		if !s.requireSuperAdmin(w, r) {
+			return
+		}
+		if s.batchExamJobs == nil || !s.batchExamJobs.CancelScheduled(key) {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "no active job"})
+			return
+		}
+		writeJSON(w, map[string]string{"status": "cancelled"})
 		return
 	}
 	// 目标分片:普通用户只能取消自己名下的 running 任务(闸门校验);
@@ -140,7 +175,7 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 	switch kind {
 	case "batch_detection":
 		if s.detectionJobs != nil {
-			if err := s.detectionJobs.CancelDetection(); err == nil {
+			if err := s.detectionJobs.CancelDetectionFor(owner); err == nil {
 				cancelled = true
 			}
 		}
@@ -171,6 +206,12 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 	case "refresh":
 		// 按属主分片取消(ticket 07):owner 已由闸门/属主查询定位
 		cancelled = s.nodes.CancelRefreshForUser(owner, key)
+	case "automatic_health":
+		if source, ok := s.nodes.(interface {
+			CancelAutomaticHealthForUser(int64, string) bool
+		}); ok {
+			cancelled = source.CancelAutomaticHealthForUser(owner, key)
+		}
 	case "airport_test":
 		if s.airportTestJobs != nil {
 			cancelled = s.airportTestJobs.CancelFor(owner, "airport_test", key)
@@ -219,7 +260,15 @@ func (s *Server) handleGetJobDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	attachments, err := s.st.Jobs().AttachmentFlags(scope.UserID)
+	if err != nil {
+		s.logger.Error("load job attachments failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	jobInfo := JobInfo{
+		Scope:     rec.Scope,
+		Attached:  attachments[rec.ID],
 		ID:        rec.ID,
 		Kind:      rec.Kind,
 		Key:       rec.Key,

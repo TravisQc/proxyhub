@@ -1,11 +1,11 @@
 <template>
   <el-dialog v-model="visible" title="清空机场节点" width="480px">
     <el-alert type="error" :closable="false" class="purge-warning">
-      <template #title>将删除节点池中全部机场节点（自建节点不受影响）</template>
+      <template #title>将撤回全部 URL 机场快照；手动机场来源保持有效</template>
     </el-alert>
     <ul class="purge-notes">
-      <li>节点将随下次刷新重新入池，清空后请手动刷新</li>
-      <li>屏蔽名单与名称覆盖保留，节点重新入池后继续生效</li>
+      <li>仅剩 URL 来源的节点立即下架；下次刷新可恢复相同节点身份</li>
+      <li>身份、共享历史、本人屏蔽与名称引用保留，手动机场贡献继续下发</li>
       <li>清空与刷新互斥：有刷新任务进行中时操作会被拒绝</li>
     </ul>
     <template #footer>
@@ -22,7 +22,7 @@ import client from '@/api/client'
 import { apiErrorMessage } from '../utils'
 
 // 一键清空机场节点(排障重置起点,CONTEXT.md「机场节点清空」):
-// 内存池+DB 双清,自建豁免,屏蔽名单/名称覆盖保留;二次确认沿用 CleanupDialog 纪律。
+// 只撤回 URL 来源快照,保留手动机场贡献、身份目录与个人引用;二次确认沿用 CleanupDialog 纪律。
 const emit = defineEmits<{
   (e: 'done'): void
 }>()
@@ -37,7 +37,7 @@ const open = () => {
 const confirmPurge = async () => {
   try {
     await ElMessageBox.confirm(
-      '确认清空全部机场节点？节点将随下次刷新重新入池，屏蔽名单与名称覆盖保留。',
+      '确认撤回全部 URL 机场快照？手动机场来源、共享历史与个人引用保留。',
       '二次确认',
       { type: 'warning', confirmButtonText: '确认清空', cancelButtonText: '取消' }
     )

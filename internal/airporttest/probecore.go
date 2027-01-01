@@ -3,6 +3,7 @@ package airporttest
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/taliove/proxyhub/internal/detection"
 	"github.com/taliove/proxyhub/internal/subscription"
@@ -35,6 +36,10 @@ type ProbeCore struct {
 	writer  PoolWriter
 }
 
+type versionedPoolWriter interface {
+	UpdateNodeTestResultVersioned(nodeID, mode, version string, effectiveAt time.Time, available bool, latency int, downMbps, upMbps float64, failReason, failDetail string) bool
+}
+
 // NewProbeCore creates a probe core from a health checker and a pool writer.
 // Either may be nil; probing then only samples and reports outcomes.
 func NewProbeCore(checker HealthChecker, writer PoolWriter) *ProbeCore {
@@ -65,11 +70,20 @@ func (c *ProbeCore) Probe(ctx context.Context, nodes []*subscription.Node, full 
 	cancelled := ctx.Err() != nil
 	outcomes := make([]*ProbeOutcome, 0, len(results))
 	checked := 0
+	var deferred error
 	for _, r := range results {
+		if r == nil || r.Node == nil {
+			continue
+		}
 		// 取消诱导的失败(ctx.Canceled)不是真实测量:不回写池、不计进度,
 		// 避免把"被取消"误诊为节点不可用污染池状态(issue 0025)。
 		// outcome 仍记录(Checked=false),调用方据此排除明细/统计。
 		if cancelled && errors.Is(r.Error, ctx.Err()) {
+			outcomes = append(outcomes, &ProbeOutcome{Node: r.Node, Error: r.Error})
+			continue
+		}
+		if r.Retryable || detection.ProbeDeferred(r.Error) {
+			deferred = errors.Join(deferred, r.Error)
 			outcomes = append(outcomes, &ProbeOutcome{Node: r.Node, Error: r.Error})
 			continue
 		}
@@ -86,7 +100,7 @@ func (c *ProbeCore) Probe(ctx context.Context, nodes []*subscription.Node, full 
 			hooks.OnProgress(checked)
 		}
 	}
-	return outcomes, nil
+	return outcomes, deferred
 }
 
 // uncheckedOutcomes builds outcomes for a sample that was not health-checked.
@@ -113,7 +127,11 @@ func (c *ProbeCore) writeBack(r *HealthCheckResult) {
 		}
 		failDetail = r.Error.Error()
 	}
-	c.writer.UpdateNodeTestResultForUser(r.Node.UserID, r.Node.NodeKey(), mode, r.Available, r.Latency, 0, 0, failReason, failDetail)
+	if writer, ok := c.writer.(versionedPoolWriter); ok && r.Node.ID != "" {
+		writer.UpdateNodeTestResultVersioned(r.Node.ID, mode, r.OptionsVersion, r.StartedAt, r.Available, r.Latency, 0, 0, failReason, failDetail)
+	} else {
+		c.writer.UpdateNodeTestResultForUser(r.Node.UserID, r.Node.NodeKey(), mode, r.Available, r.Latency, 0, 0, failReason, failDetail)
+	}
 	r.Node.Available = r.Available
 	r.Node.Latency = r.Latency
 }

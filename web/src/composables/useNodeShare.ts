@@ -27,7 +27,7 @@ export async function getNodeShareLink(node: Node): Promise<string> {
     )
   }
 
-  const encodedKey = encodeURIComponent(node.node_key)
+  const encodedKey = encodeURIComponent(node.node_id || node.node_key)
   const response: { uri: string } = await client.get(`/nodes/${encodedKey}/share-uri`)
   return response.uri
 }

@@ -17,8 +17,8 @@ func TestNewProxyAdapterVLessReality(t *testing.T) {
 		Name: "Reality01", Type: "vless", Server: "iepl01.example.com", Port: 20014,
 		UUID: "00000000-0000-0000-0000-000000000000", Network: "tcp", TLS: true,
 		SNI: "img.example.com", Flow: "xtls-rprx-vision", ClientFingerprint: "chrome",
-		RealityPublicKey:  "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
-		RealityShortID:    "d28a3d8c",
+		RealityPublicKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+		RealityShortID:   "d28a3d8c",
 	}
 
 	p, err := NewProxyAdapter(node)

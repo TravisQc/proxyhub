@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore } from '@/stores/auth'
 import NodeExamDialog from './NodeExamDialog.vue'
 import type { ExamEvent } from '@/types'
 import * as ElementPlus from 'element-plus'
@@ -27,6 +29,8 @@ vi.mock('./exam/ExamShareDialog.vue', () => ({
 
 describe('NodeExamDialog background task behavior', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
+    useAuthStore().setAuth('admin', 'super_admin')
     vi.useFakeTimers()
     vi.clearAllMocks()
   })

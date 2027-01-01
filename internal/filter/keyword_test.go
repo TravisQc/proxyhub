@@ -49,17 +49,17 @@ func TestFilterByKeywords_CaseInsensitiveSubstring(t *testing.T) {
 	}
 }
 
-func TestFilterByKeywords_SelfHostedExempt(t *testing.T) {
+func TestFilterByKeywords_HistoricalSourceHasNoImmunity(t *testing.T) {
 	nodes := []*subscription.Node{
 		{Name: "官网备用", Source: subscription.SourceSelfHosted},
 		{Name: "官网 airport", Source: "机场A"},
 	}
 
-	// 即使自建节点名命中关键词，也必须保留（FailBack 安全网）
+	// 历史自建来源与其他节点遵循相同的关键词规则。
 	result := FilterByKeywords(nodes, []string{"官网"})
 
-	if len(result) != 1 || result[0].Source != subscription.SourceSelfHosted {
-		t.Fatalf("self-hosted node must be exempt, got %v", names(result))
+	if len(result) != 0 {
+		t.Fatalf("historical source bypassed keyword rule, got %v", names(result))
 	}
 }
 

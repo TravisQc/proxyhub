@@ -114,10 +114,6 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '用户管理', icon: 'User', group: 'system', requiresSuperAdmin: true }
       }
     ]
-  },
-  {
-    path: '/self-nodes',
-    redirect: '/nodes?source=self-hosted'
   }
 ]
 

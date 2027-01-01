@@ -10,8 +10,6 @@ import (
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// handleBatchLatency 启动批量延迟测试任务(并发测连通性与延迟,不做下载/上传测速)。
-// node_keys 为空时对本人节点池中全部在架节点测延迟(含自建节点)。
 func (s *Server) handleBatchLatency(w http.ResponseWriter, r *http.Request) {
 	if s.detectionService == nil || s.batchLatencyJobs == nil || s.nodes == nil {
 		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "detection service not initialized"})
@@ -31,45 +29,19 @@ func (s *Server) handleBatchLatency(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pool := s.mergeSelfHosted(s.nodes.NodesForUser(effUID), effUID)
-	nodeKeys := req.NodeKeys
-	scope := "selected"
-	if len(nodeKeys) == 0 {
-		scope = "all"
-		for _, n := range pool {
-			if n.Stale {
-				continue
-			}
-			nodeKeys = append(nodeKeys, n.NodeKey())
-		}
+	nodeKeys, nodes, scope, selected := s.selectedProbeNodes(w, r, req.NodeKeys)
+	if !selected {
+		return
 	}
 
-	byKey := make(map[string]*subscription.Node, len(pool))
-	for _, n := range pool {
-		byKey[n.NodeKey()] = n
-	}
-	seen := make(map[string]bool, len(nodeKeys))
-	nodes := make([]*subscription.Node, 0, len(nodeKeys))
-	validKeys := make([]string, 0, len(nodeKeys))
-	for _, nk := range nodeKeys {
-		if seen[nk] {
-			continue
-		}
-		if n, exists := byKey[nk]; exists {
-			seen[nk] = true
-			nodes = append(nodes, n)
-			validKeys = append(validKeys, nk)
-		}
-	}
-
-	key, err := s.batchLatencyJobs.StartFor(effUID, validKeys, nodes, scope)
+	key, err := s.batchLatencyJobs.StartRequestFor(r.Context(), effUID, nodeKeys, nodes, scope)
 	if err != nil {
 		s.logger.Error("start batch latency failed", "error", err)
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
 
-	writeJSON(w, map[string]any{"status": "started", "key": key, "total": len(validKeys)})
+	writeJSON(w, map[string]any{"status": "started", "key": key, "total": len(nodeKeys)})
 }
 
 // handleBatchLatencyCancel 取消批量延迟测试任务。
@@ -98,22 +70,15 @@ func (s *Server) runNodeLatencyTest(ctx context.Context, node *subscription.Node
 
 // onBatchLatencyComplete 批量延迟测试单节点收口回调:持久化 node_health + 写回内存池与 nodes 表。
 func (s *Server) onBatchLatencyComplete(userID int64, node *subscription.Node, result detection.TestResult) {
+	if result.Retryable {
+		return
+	}
 	if s.st != nil {
 		if err := s.st.SaveTestResultForUser(userID, node.NodeKey(), node.Name, node.Source, result); err != nil {
 			s.logger.Warn("save batch latency result failed", "node", node.NodeKey(), "error", err)
 		}
 	}
 	if s.nodes != nil {
-		s.nodes.UpdateNodeTestResultForUser(
-			userID,
-			node.NodeKey(),
-			result.Mode,
-			result.Available,
-			result.Latency,
-			0,
-			0,
-			result.FailReason,
-			result.Error,
-		)
+		s.writeTestObservation(userID, node.NodeKey(), result)
 	}
 }

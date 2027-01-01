@@ -7,57 +7,85 @@ import (
 	"testing"
 
 	"github.com/taliove/proxyhub/internal/aggregator"
+	"github.com/taliove/proxyhub/internal/store"
 	"github.com/taliove/proxyhub/internal/subscription"
 )
 
-// purgeFixtureNodes 一个机场节点 + 一个自建节点(fixture 一律 example.com)。
-func purgeFixtureNodes() []*subscription.Node {
-	return []*subscription.Node{
-		{Name: "机场节点", Type: "ss", Server: "hk01.example.com", Port: 8388,
-			Cipher: "aes-256-gcm", Password: "p1", Source: "机场A"},
-		{Name: "自建节点", Type: "trojan", Server: "self.example.com", Port: 443,
-			Password: "p2", TLS: true, Source: subscription.SourceSelfHosted},
+func purgeFixture(t *testing.T) (*Server, UserScope, string) {
+	t.Helper()
+	srv, st := newTestServer(t, nil)
+	superID := seedSuperAdmin(t, st)
+	url, err := st.CreateAirportForUser(7, "URL", "https://example.com/sub")
+	if err != nil {
+		t.Fatal(err)
 	}
+	manual, err := st.CreateManualAirportForUser(8, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlOnly := &subscription.Node{Name: "URL only", Type: "ss", Server: "url.example.com", Port: 8388, Cipher: "aes-256-gcm", Password: "p"}
+	shared := &subscription.Node{Name: "both", Type: "ss", Server: "both.example.com", Port: 8388, Cipher: "aes-256-gcm", Password: "p"}
+	if _, err := st.CommitAirportSnapshot(url.ID, url.Revision, []*subscription.Node{urlOnly, shared}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CommitAirportSnapshot(manual.ID, manual.Revision, []*subscription.Node{shared}); err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := st.LoadSharedNodePool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.nodes.(*fakeNodes).nodes = nodes
+	var sharedID string
+	for _, n := range nodes {
+		if n.Server == shared.Server {
+			sharedID = n.ID
+		}
+	}
+	if err := st.SetNodeOverrideForUser(8, sharedID, "private alias", "JP"); err != nil {
+		t.Fatal(err)
+	}
+	return srv, UserScope{UserID: superID, Role: store.RoleSuperAdmin}, sharedID
 }
 
-// TestPurgeAirportNodes_Success 验证接口双清委托:机场节点移除、自建豁免、返回移除数。
-func TestPurgeAirportNodes_Success(t *testing.T) {
-	srv, _ := newTestServer(t, purgeFixtureNodes())
-
-	req := httptest.NewRequest(http.MethodPost, "/api/nodes/purge-airport", nil)
+func TestPurgeAirportNodes_WithdrawsURLSnapshots(t *testing.T) {
+	srv, scope, sharedID := purgeFixture(t)
+	req := scopedRequest(http.MethodPost, "/api/nodes/purge-airport", scope)
 	w := httptest.NewRecorder()
 	srv.handlePurgeAirportNodes(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
-
 	var resp struct {
 		Success bool `json:"success"`
 		Removed int  `json:"removed"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
+		t.Fatal(err)
 	}
 	if !resp.Success || resp.Removed != 1 {
-		t.Errorf("response = %+v, want success=true removed=1", resp)
+		t.Errorf("response = %+v, want one withdrawn unique node", resp)
 	}
-
-	// fake 池只剩自建节点
-	fake := srv.nodes.(*fakeNodes)
-	if len(fake.nodes) != 1 || fake.nodes[0].Source != subscription.SourceSelfHosted {
-		t.Errorf("pool after purge = %+v, want only the self-hosted node", fake.nodes)
+	pool := srv.nodes.Nodes()
+	active := filterStaleNodes(pool)
+	if len(pool) != 2 || len(active) != 1 || active[0].ID != sharedID || len(active[0].OriginIDs) != 1 {
+		t.Errorf("catalog/active after purge = %+v / %+v", pool, active)
+	}
+	overrides, err := srv.st.ListNodeOverridesForUser(8)
+	if err != nil || overrides[sharedID].DisplayName != "private alias" {
+		t.Errorf("personal reference lost: %+v, %v", overrides, err)
 	}
 }
 
-// TestPurgeAirportNodes_Conflict 有刷新任务进行中时返回 409(拒绝而非等待)。
 func TestPurgeAirportNodes_Conflict(t *testing.T) {
-	srv, _ := newTestServer(t, purgeFixtureNodes())
+	srv, scope, _ := purgeFixture(t)
 	srv.nodes.(*fakeNodes).purgeErr = aggregator.ErrPurgeConflict
-
-	req := httptest.NewRequest(http.MethodPost, "/api/nodes/purge-airport", nil)
 	w := httptest.NewRecorder()
-	srv.handlePurgeAirportNodes(w, req)
+	srv.handlePurgeAirportNodes(w, scopedRequest(http.MethodPost, "/api/nodes/purge-airport", scope))
 	if w.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409, body = %s", w.Code, w.Body.String())
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if len(filterStaleNodes(srv.nodes.Nodes())) != 2 {
+		t.Fatal("conflict changed active sources")
 	}
 }
