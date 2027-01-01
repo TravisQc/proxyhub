@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,8 +40,8 @@ func TestMeasureBaselineUplink_Success(t *testing.T) {
 // TestMeasureBaselineUplink_Timeout 测试上行超时:硬超时但已上传够数据,应返回平均速率。
 func TestMeasureBaselineUplink_Timeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond) // 模拟慢速服务器
 		io.Copy(io.Discard, r.Body)
+		time.Sleep(200 * time.Millisecond) // 收完请求后延迟响应,覆盖已上传但请求超时场景
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -127,7 +129,7 @@ func TestMeasureRegionSpeed_AllRegionsUplink(t *testing.T) {
 	}))
 	defer upSrv.Close()
 
-	client := &http.Client{}
+	client := regionUplinkTestClient(t, upSrv.URL)
 	slice := 50 * time.Millisecond
 	hard := 3 * time.Second
 
@@ -140,10 +142,36 @@ func TestMeasureRegionSpeed_AllRegionsUplink(t *testing.T) {
 	if res.DownMbps <= 0 {
 		t.Errorf("region down = %v, want > 0", res.DownMbps)
 	}
-	// 当前实现 UpMbps 仅基准填充,区域为 0 —— 实现后此断言应通过
+	// 区域上行也必须通过本地上传服务器测得速率。
 	if res.UpMbps <= 0 {
 		t.Errorf("region up = %v, want > 0 (uplink should be measured for all regions)", res.UpMbps)
 	}
+}
+
+// regionUplinkTestClient 将固定上行地址路由到本地服务器,避免测试依赖公网。
+func regionUplinkTestClient(t *testing.T, uploadURL string) *http.Client {
+	t.Helper()
+	target, err := url.Parse(uploadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: regionUplinkTestTransport{transport: transport, target: target}}
+}
+
+type regionUplinkTestTransport struct {
+	transport *http.Transport
+	target    *url.URL
+}
+
+func (rt regionUplinkTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.String() == upstreamUploadURL {
+		req = req.Clone(req.Context())
+		req.URL = rt.target
+		req.Host = rt.target.Host
+	}
+	return rt.transport.RoundTrip(req)
 }
 
 // TestMeasureRegionSpeed_UplinkIndependentFailure 验证上下行独立成败:
@@ -155,22 +183,20 @@ func TestMeasureRegionSpeed_UplinkIndependentFailure(t *testing.T) {
 	}))
 	defer downOK.Close()
 
-	client := &http.Client{}
+	upFail := httptest.NewServer(http.NotFoundHandler())
+	upFail.Close() // 已关闭的本地端点确定性触发上行连接失败。
+	client := regionUplinkTestClient(t, upFail.URL)
 	slice := 50 * time.Millisecond
 	hard := 3 * time.Second
-
-	// 模拟下行成功但上行会超时的场景:
-	// measureRegionSpeed 会尝试上传到 Cloudflare __up,如果该端点不可达或超时,
-	// 则应标记上行失败。由于真实环境测试依赖外部网络,这里验证逻辑路径存在即可。
-	// 真实场景:下行到 downOK 成功,上行到 Cloudflare 可能成功也可能失败(依赖网络)。
 
 	r1 := Region{Code: "test1", Name: "测试1", URL: downOK.URL}
 	res1 := measureRegionSpeed(context.Background(), client, r1, slice, hard)
 	if res1.DownMbps <= 0 {
 		t.Errorf("downlink succeeded, down = %v want > 0", res1.DownMbps)
 	}
-	// 上行测试依赖真实 Cloudflare 端点,这里验证 UpMbps 被设置(成功或失败均可)
-	t.Logf("uplink result: UpMbps=%v Error=%q (depends on real network)", res1.UpMbps, res1.Error)
+	if res1.UpMbps != 0 || !strings.HasPrefix(res1.Error, "uplink: ") {
+		t.Errorf("failed uplink = %v, error = %q, want zero speed and uplink error", res1.UpMbps, res1.Error)
+	}
 }
 
 // TestWithRegionRetry_CoversUplink 验证重试语义覆盖上行:

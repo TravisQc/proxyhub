@@ -103,8 +103,8 @@ func TestTestNode_RealModeDirectEgressBadInterface(t *testing.T) {
 		t.Fatal("TestNode(real) Available = true, want false (empty node type is never usable)")
 	}
 	if !bindStrictPlatform {
-		if !strings.Contains(res.Error, "unsupported type") {
-			t.Errorf("Error = %q, want unsupported-type from adapter stage (egress degraded to DoH ok)", res.Error)
+		if res.Error != "create proxy adapter failed" {
+			t.Errorf("Error = %q, want sanitized adapter failure (egress degraded to DoH ok)", res.Error)
 		}
 		return
 	}

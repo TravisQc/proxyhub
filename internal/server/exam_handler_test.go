@@ -117,16 +117,11 @@ func TestHandleNodeExamStream_EventSequence(t *testing.T) {
 		t.Fatalf("frames = %d, want >=3 (samples + section_done + done)", len(frames))
 	}
 
-	// 序列断言(新段序,全部串行):
-	//   出网 egress 行(ipv4/ipv6/dns) -> 出网 section_done(egress)
-	//     -> 稳定性 sample(N) -> 稳定性 section_done(metrics)
-	//     -> 多地域 region 行(逐区) -> 多地域 section_done(region_speed)
-	//     -> 解锁 unlock 行 -> 解锁 section_done(unlock) -> done。
+	// 序列断言:出网与稳定性后直接进入解锁,不再运行多地域测速。
 	// 出网段前置且独占:其 section_done 在首个稳定性采样之前(跑完才进采样)。
-	var sampleCount, regionRowCount, unlockRowCount, egressRowCount = 0, 0, 0, 0
+	var sampleCount, unlockRowCount, egressRowCount = 0, 0, 0
 	var firstEgressAt, egressDoneAt = -1, -1
 	var firstSampleAt, stabilityDoneAt = -1, -1
-	var firstRegionAt, regionDoneAt = -1, -1
 	var firstUnlockAt, unlockDoneAt, doneAt = -1, -1, -1
 	for i, f := range frames {
 		switch f["phase"] {
@@ -149,14 +144,6 @@ func TestHandleNodeExamStream_EventSequence(t *testing.T) {
 				t.Errorf("sample[%d] section = %v, want stability", i, f["section"])
 			}
 			sampleCount++
-		case "region":
-			if firstRegionAt == -1 {
-				firstRegionAt = i
-			}
-			if f["section"] != "region_speed" || f["region"] == nil {
-				t.Errorf("region[%d] frame malformed: %v", i, f)
-			}
-			regionRowCount++
 		case "unlock":
 			if firstUnlockAt == -1 {
 				firstUnlockAt = i
@@ -177,11 +164,6 @@ func TestHandleNodeExamStream_EventSequence(t *testing.T) {
 				if _, ok := f["metrics"]; !ok {
 					t.Errorf("stability section_done missing metrics")
 				}
-			case "region_speed":
-				regionDoneAt = i
-				if _, ok := f["region_speed"]; !ok {
-					t.Errorf("region_speed section_done missing region_speed metrics")
-				}
 			case "unlock":
 				unlockDoneAt = i
 				if _, ok := f["unlock"]; !ok {
@@ -198,9 +180,6 @@ func TestHandleNodeExamStream_EventSequence(t *testing.T) {
 	if sampleCount != 3 {
 		t.Errorf("sample frames = %d, want 3", sampleCount)
 	}
-	if regionRowCount == 0 {
-		t.Error("no region row frames emitted")
-	}
 	if unlockRowCount != len(detection.DefaultUnlockTargets()) {
 		t.Errorf("unlock row frames = %d, want %d", unlockRowCount, len(detection.DefaultUnlockTargets()))
 	}
@@ -208,17 +187,16 @@ func TestHandleNodeExamStream_EventSequence(t *testing.T) {
 		t.Errorf("egress row frames = %d, want 3 (ipv4/ipv6/dns)", egressRowCount)
 	}
 	if firstEgressAt == -1 || egressDoneAt == -1 || firstSampleAt == -1 || stabilityDoneAt == -1 ||
-		firstRegionAt == -1 || regionDoneAt == -1 || firstUnlockAt == -1 || unlockDoneAt == -1 || doneAt == -1 {
-		t.Fatalf("missing key frames: firstEgress=%d egressDone=%d firstSample=%d stabilityDone=%d firstRegion=%d regionDone=%d firstUnlock=%d unlockDone=%d done=%d",
-			firstEgressAt, egressDoneAt, firstSampleAt, stabilityDoneAt, firstRegionAt, regionDoneAt, firstUnlockAt, unlockDoneAt, doneAt)
+		firstUnlockAt == -1 || unlockDoneAt == -1 || doneAt == -1 {
+		t.Fatalf("missing key frames: firstEgress=%d egressDone=%d firstSample=%d stabilityDone=%d firstUnlock=%d unlockDone=%d done=%d",
+			firstEgressAt, egressDoneAt, firstSampleAt, stabilityDoneAt, firstUnlockAt, unlockDoneAt, doneAt)
 	}
-	// 四段严格串行:出网 -> 稳定性 -> 多地域 -> 解锁 -> done。
+	// 三段严格串行:出网 -> 稳定性 -> 解锁 -> done。
 	if !(firstEgressAt < egressDoneAt && egressDoneAt < firstSampleAt &&
-		firstSampleAt < stabilityDoneAt && stabilityDoneAt < firstRegionAt &&
-		firstRegionAt < regionDoneAt && regionDoneAt < firstUnlockAt &&
+		firstSampleAt < stabilityDoneAt && stabilityDoneAt < firstUnlockAt &&
 		firstUnlockAt < unlockDoneAt && unlockDoneAt < doneAt) {
-		t.Errorf("stage order wrong: firstEgress=%d egressDone=%d firstSample=%d stabilityDone=%d firstRegion=%d regionDone=%d firstUnlock=%d unlockDone=%d done=%d",
-			firstEgressAt, egressDoneAt, firstSampleAt, stabilityDoneAt, firstRegionAt, regionDoneAt, firstUnlockAt, unlockDoneAt, doneAt)
+		t.Errorf("stage order wrong: firstEgress=%d egressDone=%d firstSample=%d stabilityDone=%d firstUnlock=%d unlockDone=%d done=%d",
+			firstEgressAt, egressDoneAt, firstSampleAt, stabilityDoneAt, firstUnlockAt, unlockDoneAt, doneAt)
 	}
 	if doneAt != len(frames)-1 {
 		t.Errorf("done at %d, want last frame (%d)", doneAt, len(frames)-1)
